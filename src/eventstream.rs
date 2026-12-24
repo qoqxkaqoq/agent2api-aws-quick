@@ -5,10 +5,7 @@
 use std::collections::BTreeMap;
 
 use agent2api_wasm_sdk::{json, Error, Value};
-use base64::{
-    engine::general_purpose::STANDARD,
-    Engine as _,
-};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 
 use crate::errors;
 
@@ -150,7 +147,11 @@ fn parse_headers(bytes: &[u8]) -> Option<BTreeMap<String, Value>> {
 
 /// 把下行消息归类：事件 / 错误帧 / 噪声。
 pub fn classify(message: &Message) -> Option<Frame> {
-    let kind = message.headers.get(":message-type").and_then(Value::as_str).unwrap_or("");
+    let kind = message
+        .headers
+        .get(":message-type")
+        .and_then(Value::as_str)
+        .unwrap_or("");
     if kind == "error" || kind == "exception" {
         let code = message
             .headers
@@ -164,7 +165,12 @@ pub fn classify(message: &Message) -> Option<Frame> {
             .get(":error-message")
             .and_then(Value::as_str)
             .map(str::to_string)
-            .unwrap_or_else(|| String::from_utf8_lossy(&message.payload).chars().take(300).collect());
+            .unwrap_or_else(|| {
+                String::from_utf8_lossy(&message.payload)
+                    .chars()
+                    .take(300)
+                    .collect()
+            });
         return Some(Frame::Failure(code, text));
     }
     if message.headers.get(":event-type").and_then(Value::as_str) != Some("rawOutputEvent")
@@ -208,12 +214,17 @@ pub fn encode(headers: &[(&str, &str)], payload: &[u8]) -> Vec<u8> {
     frame
 }
 
+#[cfg(test)]
 fn crc32(bytes: &[u8]) -> [u8; 4] {
     let mut crc = 0xffff_ffffu32;
     for byte in bytes {
         crc ^= u32::from(*byte);
         for _ in 0..8 {
-            crc = if crc & 1 == 1 { (crc >> 1) ^ 0xedb8_8320 } else { crc >> 1 };
+            crc = if crc & 1 == 1 {
+                (crc >> 1) ^ 0xedb8_8320
+            } else {
+                crc >> 1
+            };
         }
     }
     (crc ^ 0xffff_ffff).to_be_bytes()
@@ -226,15 +237,23 @@ mod tests {
     fn event_frame(event: &Value) -> Vec<u8> {
         let inner = STANDARD.encode(event.to_string());
         encode(
-            &[(":message-type", "event"), (":event-type", "rawOutputEvent"), (":content-type", "application/json")],
+            &[
+                (":message-type", "event"),
+                (":event-type", "rawOutputEvent"),
+                (":content-type", "application/json"),
+            ],
             json!({ "payload": inner }).to_string().as_bytes(),
         )
     }
 
     #[test]
     fn decodes_split_and_concatenated_frames() {
-        let first = event_frame(&json!({ "type": "text_delta", "thread_id": "t1", "payload": { "delta": "你好" } }));
-        let second = event_frame(&json!({ "type": "message_complete", "thread_id": "t1", "payload": { "text": "你好" } }));
+        let first = event_frame(
+            &json!({ "type": "text_delta", "thread_id": "t1", "payload": { "delta": "你好" } }),
+        );
+        let second = event_frame(
+            &json!({ "type": "message_complete", "thread_id": "t1", "payload": { "text": "你好" } }),
+        );
         let mut decoder = Decoder::default();
         assert!(decoder.push(&first[..7]).unwrap().is_empty());
         let mut rest = first[7..].to_vec();
@@ -253,7 +272,13 @@ mod tests {
 
     #[test]
     fn error_frames_and_noise_are_separated() {
-        let failure = encode(&[(":message-type", "exception"), (":exception-type", "LimitExceededException")], b"too many");
+        let failure = encode(
+            &[
+                (":message-type", "exception"),
+                (":exception-type", "LimitExceededException"),
+            ],
+            b"too many",
+        );
         let messages = Decoder::default().push(&failure).unwrap();
         match classify(&messages[0]) {
             Some(Frame::Failure(code, text)) => {
@@ -262,10 +287,13 @@ mod tests {
             }
             other => panic!("unexpected {other:?}"),
         }
-        let noise = encode(&[(":message-type", "event"), (":event-type", "other")], b"{}");
+        let noise = encode(
+            &[(":message-type", "event"), (":event-type", "other")],
+            b"{}",
+        );
         assert!(classify(&Decoder::default().push(&noise).unwrap()[0]).is_none());
         // 前面混入垃圾字节时仍能重同步
-        let mut noisy = vec![0xff, 0x00, 0x13];
+        let mut noisy = vec![0xde, 0xad, 0xbe, 0xef];
         noisy.extend_from_slice(&failure);
         assert_eq!(Decoder::default().push(&noisy).unwrap().len(), 1);
     }
@@ -275,7 +303,12 @@ mod tests {
         let wrapped = wrap(&json!({ "type": "ping", "payload": { "timestamp": 1 } }));
         let outer: Value = serde_json::from_slice(&wrapped).unwrap();
         assert_eq!(outer["eventType"], "rawInputEvent");
-        let inner: Value = serde_json::from_slice(&STANDARD.decode(outer["payload"]["payload"].as_str().unwrap()).unwrap()).unwrap();
+        let inner: Value = serde_json::from_slice(
+            &STANDARD
+                .decode(outer["payload"]["payload"].as_str().unwrap())
+                .unwrap(),
+        )
+        .unwrap();
         assert_eq!(inner["type"], "ping");
     }
 }

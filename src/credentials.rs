@@ -3,7 +3,7 @@
 use agent2api_wasm_sdk::{json, Error, Result, Value};
 use serde::{Deserialize, Serialize};
 
-use crate::{errors, endpoints, util};
+use crate::{endpoints, errors, util};
 
 /// 距离过期不足这个秒数就刷新（OIDC access token 通常 1 小时）。
 pub const REFRESH_MARGIN_SECS: i64 = 300;
@@ -63,13 +63,19 @@ impl Tokens {
     pub fn from_response(value: &Value, previous_refresh: &str) -> Result<Self> {
         let access = util::text(value, &["accessToken", "access_token"]);
         if access.is_empty() {
-            return Err(errors::login_expired("OIDC 令牌回应缺少 accessToken，请重新登录"));
+            return Err(errors::login_expired(
+                "OIDC 令牌回应缺少 accessToken，请重新登录",
+            ));
         }
         Ok(Self {
             access,
             refresh: {
                 let rotated = util::text(value, &["refreshToken", "refresh_token"]);
-                if rotated.is_empty() { previous_refresh.to_string() } else { rotated }
+                if rotated.is_empty() {
+                    previous_refresh.to_string()
+                } else {
+                    rotated
+                }
             },
             id_token: util::text(value, &["idToken", "id_token"]),
             expires_in: util::number(Some(&value["expiresIn"]))
@@ -86,11 +92,15 @@ impl Session {
         let session: Session = serde_json::from_value(secret.clone())
             .map_err(|_| errors::login_expired("Amazon Quick 凭据格式无效，请重新登录"))?;
         if session.access_token.is_empty() && session.id_token.is_empty() {
-            return Err(errors::login_expired("当前账号缺少 Amazon Quick 登录凭据，请重新登录"));
+            return Err(errors::login_expired(
+                "当前账号缺少 Amazon Quick 登录凭据，请重新登录",
+            ));
         }
         if !session.tenant_url.is_empty() && !endpoints::data_plane_host(&session.ws_host) {
-            return Err(Error::http(409, "账号指向的 Amazon Quick 数据面主机不在插件声明范围内")
-                .with_code("account_changed"));
+            return Err(
+                Error::http(409, "账号指向的 Amazon Quick 数据面主机不在插件声明范围内")
+                    .with_code("account_changed"),
+            );
         }
         Ok(session)
     }
@@ -101,11 +111,11 @@ impl Session {
 
     /// 发给 WebSocket 的令牌：优先 id_token（JWT），与桌面客户端一致。
     pub fn bearer(&self) -> &str {
-        if !self.id_token.is_empty() { &self.id_token } else { &self.access_token }
-    }
-
-    pub fn expires_at_or(&self, fallback: i64) -> i64 {
-        if self.expires_at > 0 { self.expires_at } else { fallback }
+        if !self.id_token.is_empty() {
+            &self.id_token
+        } else {
+            &self.access_token
+        }
     }
 
     pub fn expiring(&self, lead_secs: i64, now: i64) -> bool {
@@ -124,11 +134,16 @@ impl Session {
     }
 
     pub fn secrets(&self) -> Vec<String> {
-        [&self.access_token, &self.id_token, &self.refresh_token, &self.client_secret]
-            .iter()
-            .filter(|secret| !secret.is_empty())
-            .cloned()
-            .collect()
+        [
+            &self.access_token,
+            &self.id_token,
+            &self.refresh_token,
+            &self.client_secret,
+        ]
+        .into_iter()
+        .filter(|secret| !secret.is_empty())
+        .cloned()
+        .collect()
     }
 
     pub fn display(&self) -> String {
@@ -137,7 +152,11 @@ impl Session {
             .map(|value| value.trim())
             .find(|value| !value.is_empty())
             .unwrap_or("");
-        if first.is_empty() { "Amazon Quick 账号".to_string() } else { first.to_string() }
+        if first.is_empty() {
+            "Amazon Quick 账号".to_string()
+        } else {
+            first.to_string()
+        }
     }
 
     /// 稳定账号身份：邮箱优先，其次 actor_arn / 租户的摘要；不依赖会轮换的令牌。
@@ -160,7 +179,11 @@ impl Session {
 pub fn from_manual(payload: &Value) -> Result<Session> {
     let mut value = payload.clone();
     if value.get("secret").is_some_and(Value::is_object) {
-        if value.get("provider").and_then(Value::as_str).is_some_and(|p| p != endpoints::PROVIDER) {
+        if value
+            .get("provider")
+            .and_then(Value::as_str)
+            .is_some_and(|p| p != endpoints::PROVIDER)
+        {
             return Err(errors::invalid("凭据所属提供商不是 Amazon Quick"));
         }
         value = value["secret"].clone();
@@ -173,49 +196,137 @@ pub fn from_manual(payload: &Value) -> Result<Session> {
                 .map_err(|_| errors::invalid("请粘贴 Amazon Quick 会话 JSON 或 OAuth 账号导出"))?;
             return from_manual(&parsed);
         }
-        return Err(errors::invalid("请粘贴 Amazon Quick 会话 JSON 或 OAuth 账号导出"));
+        return Err(errors::invalid(
+            "请粘贴 Amazon Quick 会话 JSON 或 OAuth 账号导出",
+        ));
     }
     // magpie 的会话记录字段：jwt / tokens{access_token,…} / client{client_id,…}
-    if value.get("access_token").is_none() {
-        if let Some(tokens) = value.get("tokens").and_then(Value::as_object) {
-            for key in ["access_token", "refresh_token", "id_token"] {
+    // 先收集自有副本再写回 value，避免只读借用期间做可变索引。
+    let mut updates: Vec<(String, String)> = Vec::new();
+    if let Some(tokens) = value.get("tokens").and_then(Value::as_object) {
+        for key in ["access_token", "refresh_token", "id_token"] {
+            let missing = value
+                .get(key)
+                .and_then(Value::as_str)
+                .is_none_or(str::is_empty);
+            if missing {
                 if let Some(token) = tokens.get(key).and_then(Value::as_str) {
-                    value[key] = json!(token);
+                    if !token.is_empty() {
+                        updates.push((key.to_string(), token.to_string()));
+                    }
                 }
             }
         }
-        if value.get("access_token").is_none() {
-            if let Some(jwt) = value.get("jwt").and_then(Value::as_str) {
-                value["id_token"] = json!(jwt);
+    }
+    if value.get("access_token").is_none() && value.get("id_token").is_none() {
+        if let Some(jwt) = value.get("jwt").and_then(Value::as_str) {
+            if !jwt.is_empty() {
+                updates.push(("id_token".to_string(), jwt.to_string()));
             }
         }
     }
     if let Some(client) = value.get("client").and_then(Value::as_object) {
-        for (from, to) in [("clientId", "client_id"), ("client_id", "client_id"), ("clientSecret", "client_secret"), ("client_secret", "client_secret"), ("idcRegion", "idc_region"), ("idc_region", "idc_region"), ("issuerUrl", "issuer_url"), ("issuer_url", "issuer_url")] {
-            if let Some(text) = client.get(from).and_then(Value::as_str) {
-                value[to] = json!(text);
+        for (from, to) in [
+            ("clientId", "client_id"),
+            ("client_id", "client_id"),
+            ("clientSecret", "client_secret"),
+            ("client_secret", "client_secret"),
+            ("idcRegion", "idc_region"),
+            ("idc_region", "idc_region"),
+            ("issuerUrl", "issuer_url"),
+            ("issuer_url", "issuer_url"),
+        ] {
+            let missing = value
+                .get(to)
+                .and_then(Value::as_str)
+                .is_none_or(str::is_empty);
+            if missing {
+                if let Some(text) = client.get(from).and_then(Value::as_str) {
+                    if !text.is_empty() {
+                        updates.push((to.to_string(), text.to_string()));
+                    }
+                }
             }
         }
     }
     if let Some(discovery) = value.get("discovery").and_then(Value::as_object) {
         for key in ["issuer_url", "tenant_url", "idc_region"] {
-            if let Some(text) = discovery.get(key).and_then(Value::as_str) {
-                value[key] = json!(text);
+            let missing = value
+                .get(key)
+                .and_then(Value::as_str)
+                .is_none_or(str::is_empty);
+            if missing {
+                if let Some(text) = discovery.get(key).and_then(Value::as_str) {
+                    if !text.is_empty() {
+                        updates.push((key.to_string(), text.to_string()));
+                    }
+                }
             }
         }
     }
     if let Some(user) = value.get("user_info").and_then(Value::as_object) {
-        for key in ["email", "user_arn", "aws_account_id", "account_name", "display_name"] {
-            if let Some(text) = user.get(key).and_then(Value::as_str) {
-                value[if key == "user_arn" { "actor_arn" } else { key }] = json!(text);
+        for (from, to) in [
+            ("email", "email"),
+            ("user_arn", "actor_arn"),
+            ("aws_account_id", "aws_account_id"),
+            ("account_name", "account_name"),
+            ("display_name", "display_name"),
+        ] {
+            let missing = value
+                .get(to)
+                .and_then(Value::as_str)
+                .is_none_or(str::is_empty);
+            if missing {
+                if let Some(text) = user.get(from).and_then(Value::as_str) {
+                    if !text.is_empty() {
+                        updates.push((to.to_string(), text.to_string()));
+                    }
+                }
+            }
+        }
+    }
+    for (key, text) in updates {
+        value[key] = json!(text);
+    }
+    if value
+        .get("idc_region")
+        .and_then(Value::as_str)
+        .is_none_or(str::is_empty)
+    {
+        if let Some(region) = value
+            .get("region")
+            .and_then(Value::as_str)
+            .filter(|r| !r.is_empty())
+        {
+            value["idc_region"] = json!(region);
+        }
+    }
+    if value
+        .get("expires_at")
+        .and_then(Value::as_i64)
+        .is_none_or(|exp| exp <= 0)
+    {
+        if let Some(until) = util::number(value.get("usable_until")).filter(|until| *until > 0.0) {
+            value["expires_at"] = json!(until as i64);
+        } else if let (Some(expires_in), Some(obtained_at)) = (
+            util::number(value.pointer("/tokens/expires_in")),
+            util::number(value.get("obtained_at")),
+        ) {
+            if expires_in > 0.0 && obtained_at > 0.0 {
+                value["expires_at"] = json!((obtained_at + expires_in) as i64);
             }
         }
     }
     if value["ws_host"].is_null() {
         let tenant = util::text(&value, &["tenant_url", "tenantUrl"]);
-        let host = url::Url::parse(&format!("https://{}", tenant.trim_start_matches("https://").trim_start_matches("http://")))
-            .ok()
-            .and_then(|url| url.host_str().map(str::to_string));
+        let host = url::Url::parse(&format!(
+            "https://{}",
+            tenant
+                .trim_start_matches("https://")
+                .trim_start_matches("http://")
+        ))
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_string));
         if let Some(host) = host {
             value["ws_host"] = json!(host);
         }
@@ -234,6 +345,9 @@ pub fn from_manual(payload: &Value) -> Result<Session> {
         if let Some(exp) = claims["exp"].as_i64() {
             session.expires_at = exp;
         }
+    }
+    if !session.device_id.is_empty() && !util::is_uuid(&session.device_id) {
+        session.device_id = String::new();
     }
     session.email = util::clean(&session.email);
     session.display_name = util::clean(&session.display_name);
@@ -258,8 +372,14 @@ mod tests {
         assert_eq!(session.access_token, "aoa");
         assert_eq!(session.refresh_token, "rt");
         assert_eq!(session.client_id, "cid");
-        assert_eq!(session.ws_host, "qbs-cell001.dp.appintegrations.us-east-1.prod.plato.ai.aws.dev");
-        assert_eq!(session.identity(), format!("aws-quick-{}", util::hash("me@example.com", 16)));
+        assert_eq!(
+            session.ws_host,
+            "qbs-cell001.dp.appintegrations.us-east-1.prod.plato.ai.aws.dev"
+        );
+        assert_eq!(
+            session.identity(),
+            format!("aws-quick-{}", util::hash("me@example.com", 16))
+        );
         assert_eq!(session.bearer(), "a.b.c");
         assert!(session.tenant().starts_with("https://qbs-cell001."));
     }
@@ -269,11 +389,17 @@ mod tests {
         let wrapped = json!({ "provider": "aws-quick", "secret": { "access_token": "x", "refresh_token": "r" } });
         let session = from_manual(&wrapped).unwrap();
         assert_eq!(session.access_token, "x");
-        assert!(from_manual(&json!({ "provider": "other", "secret": { "access_token": "x" } })).is_err());
+        assert!(
+            from_manual(&json!({ "provider": "other", "secret": { "access_token": "x" } }))
+                .is_err()
+        );
         assert!(from_manual(&json!({ "hello": 1 })).is_err());
         assert!(Session::parse(&json!({ "access_token": "x", "tenant_url": "https://x", "ws_host": "evil.example.com" })).is_err());
         let foreign = json!({ "access_token": "x", "tenant_url": "https://qbs-cell001.dp.appintegrations.eu-west-1.prod.plato.ai.aws.dev" });
-        assert_eq!(from_manual(&foreign).unwrap().ws_host, "qbs-cell001.dp.appintegrations.eu-west-1.prod.plato.ai.aws.dev");
+        assert_eq!(
+            from_manual(&foreign).unwrap().ws_host,
+            "qbs-cell001.dp.appintegrations.eu-west-1.prod.plato.ai.aws.dev"
+        );
     }
 
     #[test]
@@ -283,8 +409,12 @@ mod tests {
             "r1",
         )
         .unwrap();
-        assert_eq!((tokens.access.as_str(), tokens.refresh.as_str()), ("a", "r2"));
-        let kept = Tokens::from_response(&json!({ "access_token": "a", "expires_in": "60" }), "r1").unwrap();
+        assert_eq!(
+            (tokens.access.as_str(), tokens.refresh.as_str()),
+            ("a", "r2")
+        );
+        let kept = Tokens::from_response(&json!({ "access_token": "a", "expires_in": "60" }), "r1")
+            .unwrap();
         assert_eq!(kept.refresh, "r1");
         assert_eq!(kept.expires_in, 60);
         assert!(Tokens::from_response(&json!({ "refresh_token": "r" }), "r1").is_err());

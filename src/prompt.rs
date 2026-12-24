@@ -8,6 +8,8 @@ use crate::{endpoints, errors, util};
 
 /// 渲染后的正文预算；其余留给 thread_id、custom_prompt 等 JSON 字段。
 pub const FRAME_LIMIT: usize = 60 * 1024;
+/// 工具桥接指令的最大字节数（含工具声明 JSON），预留一半以上帧预算给对话正文。
+pub const TOOL_INSTRUCTION_LIMIT: usize = 28 * 1024;
 const SYSTEM_CAP: usize = 24 * 1024;
 const TOOL_RESULT_CAP: usize = 16 * 1024;
 const STALE_TOOL_CAP: usize = 2 * 1024;
@@ -36,14 +38,22 @@ pub fn prepare(body: &Value) -> Result<Request> {
     }
     if body["response_format"]["type"].is_string() && body["response_format"]["type"] != "text"
         || body.get("n").is_some_and(|value| value.as_u64() != Some(1))
-        || body.get("logprobs").is_some_and(|value| value.as_bool() == Some(true))
+        || body
+            .get("logprobs")
+            .is_some_and(|value| value.as_bool() == Some(true))
     {
-        return Err(invalid("Amazon Quick 只支持单路文本与 function 工具，不支持 JSON 模式、logprobs 或多路输出。"));
+        return Err(invalid(
+            "Amazon Quick 只支持单路文本与 function 工具，不支持 JSON 模式、logprobs 或多路输出。",
+        ));
     }
     let stream_options = &body["stream_options"];
     if stream_options.is_object()
-        && (stream_options.as_object().is_some_and(|fields| fields.keys().any(|key| key != "include_usage"))
-            || stream_options.get("include_usage").is_some_and(|value| !value.is_boolean()))
+        && (stream_options
+            .as_object()
+            .is_some_and(|fields| fields.keys().any(|key| key != "include_usage"))
+            || stream_options
+                .get("include_usage")
+                .is_some_and(|value| !value.is_boolean()))
     {
         return Err(invalid("stream_options 仅支持 include_usage 布尔值。"));
     }
@@ -53,7 +63,11 @@ pub fn prepare(body: &Value) -> Result<Request> {
         .ok_or_else(|| invalid("请提供 1–400 条消息。"))?;
     let mut messages = Vec::with_capacity(raw.len());
     for message in raw {
-        if !message.is_object() || !message["content"].is_null() && !message["content"].is_string() && !message["content"].is_array() {
+        if !message.is_object()
+            || !message["content"].is_null()
+                && !message["content"].is_string()
+                && !message["content"].is_array()
+        {
             return Err(invalid("消息格式无效：content 必须是字符串或内容数组。"));
         }
         messages.push(message.clone());
@@ -61,7 +75,7 @@ pub fn prepare(body: &Value) -> Result<Request> {
     let effort = body["reasoning_effort"]
         .as_str()
         .or_else(|| body["thinking_effort"].as_str())
-        .and_then(endpoints::effort_for);
+        .and_then(|effort| endpoints::effort_for(Some(effort)));
     Ok(Request {
         model: model.to_string(),
         mode: endpoints::mode_for(model),
@@ -72,7 +86,12 @@ pub fn prepare(body: &Value) -> Result<Request> {
 }
 
 fn role(message: &Value) -> String {
-    match message["role"].as_str().unwrap_or("").to_ascii_lowercase().as_str() {
+    match message["role"]
+        .as_str()
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .as_str()
+    {
         "assistant" | "ai" | "bot" | "model" => "assistant",
         "user" | "human" | "input" => "user",
         "tool" | "function" | "tool_result" | "observation" | "tool_output" => "tool",
@@ -94,7 +113,9 @@ pub fn content_text(content: &Value) -> String {
         .iter()
         .filter_map(|part| {
             Some(match part["type"].as_str()? {
-                "text" | "input_text" | "output_text" => part["text"].as_str().unwrap_or("").to_string(),
+                "text" | "input_text" | "output_text" => {
+                    part["text"].as_str().unwrap_or("").to_string()
+                }
                 "image_url" | "input_image" | "image" => "[image]".to_string(),
                 "file" | "input_file" => "[file omitted]".to_string(),
                 "tool_result" => content_text(&part["content"]),
@@ -103,7 +124,10 @@ pub fn content_text(content: &Value) -> String {
                         Value::String(text) => text.clone(),
                         input => input.to_string(),
                     };
-                    format!("[called tool {}({args})]", part["name"].as_str().unwrap_or("tool"))
+                    format!(
+                        "[called tool {}({args})]",
+                        part["name"].as_str().unwrap_or("tool")
+                    )
                 }
                 _ => return None,
             })
@@ -123,7 +147,10 @@ fn tool_calls_text(message: &Value) -> String {
                         Value::String(text) => text.clone(),
                         args => args.to_string(),
                     };
-                    format!("[called tool {}({args})]", call["function"]["name"].as_str().unwrap_or("tool"))
+                    format!(
+                        "[called tool {}({args})]",
+                        call["function"]["name"].as_str().unwrap_or("tool")
+                    )
                 })
                 .collect::<Vec<_>>()
                 .join("\n")
@@ -143,13 +170,15 @@ pub fn system_text(messages: &[Value]) -> String {
 
 struct Block {
     body: String,
-    tool: bool,
 }
 
 /// 把消息列表渲染成一段文本；返回 (正文, 是否裁剪)。
 pub fn render(messages: &[Value], instruction: Option<&str>) -> (String, bool) {
     let mut blocks: Vec<Block> = Vec::new();
-    let mut truncated = instruction.is_some_and(|instruction| instruction.len() > FRAME_LIMIT / 2);
+    let instruction = instruction.map(str::trim).filter(|text| !text.is_empty());
+    let instruction_bytes = instruction.map(|text| text.len() + 2).unwrap_or(0);
+    let budget = FRAME_LIMIT.saturating_sub(instruction_bytes);
+    let mut truncated = false;
     let last = messages.len().saturating_sub(1);
     let mut last_assistant = None;
     for (index, message) in messages.iter().enumerate() {
@@ -159,52 +188,87 @@ pub fn render(messages: &[Value], instruction: Option<&str>) -> (String, bool) {
     }
     for (index, message) in messages.iter().enumerate() {
         let text = content_text(&message["content"]);
-        match role(message) {
+        match role(message).as_str() {
             "system" => {}
             "tool" => {
                 let stale = last_assistant.is_some_and(|assistant| index < assistant);
-                let cap = if stale { STALE_TOOL_CAP } else { TOOL_RESULT_CAP };
+                let cap = if stale {
+                    STALE_TOOL_CAP
+                } else {
+                    TOOL_RESULT_CAP
+                };
                 let name = message["name"].as_str().unwrap_or("");
                 let id = message["tool_call_id"].as_str().unwrap_or("");
-                let head = format!("[tool_result {}]", [name, id].iter().filter(|part| !part.is_empty()).copied().collect::<Vec<_>>().join(" "));
+                let head = format!(
+                    "[tool_result {}]",
+                    [name, id]
+                        .iter()
+                        .filter(|part| !part.is_empty())
+                        .copied()
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                );
                 let body = if text.len() > cap {
                     truncated = true;
                     util::cap_middle(&text, cap, "\n…[result middle omitted — re-run the tool with a narrower range if needed]…\n")
                 } else {
                     text
                 };
-                blocks.push(Block { body: format!("{head}\n{body}"), tool: true });
+                blocks.push(Block {
+                    body: format!("{head}\n{body}"),
+                });
             }
             "assistant" => {
                 let calls = tool_calls_text(message);
-                let joined = [text, calls].iter().filter(|part| !part.is_empty()).cloned().collect::<Vec<_>>().join("\n");
-                blocks.push(Block { body: format!("assistant: {joined}"), tool: false });
+                let joined = [text, calls]
+                    .iter()
+                    .filter(|part| !part.is_empty())
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                blocks.push(Block {
+                    body: format!("assistant: {joined}"),
+                });
             }
             _ => {
                 let body = if index == last {
-                    if text.trim().is_empty() { "(empty)".to_string() } else { text }
+                    if text.trim().is_empty() {
+                        "(empty)".to_string()
+                    } else {
+                        text
+                    }
                 } else {
                     format!("user: {text}")
                 };
-                blocks.push(Block { body, tool: false });
+                blocks.push(Block { body });
             }
         }
     }
-    if let Some(instruction) = instruction {
-        blocks.insert(0, Block { body: instruction.trim().to_string(), tool: false });
-    }
     let mut kept = blocks.len();
-    while kept > 1 && total(&blocks[..kept]) > FRAME_LIMIT {
+    while kept > 1 {
+        let dropped = blocks.len() - kept;
+        let note_bytes = if dropped > 0 { 64 } else { 0 };
+        if total(&blocks[blocks.len() - kept..]) + note_bytes <= budget {
+            break;
+        }
         kept -= 1;
         truncated = true;
     }
     let dropped = blocks.len() - kept;
     let mut parts = Vec::new();
+    if let Some(instruction) = instruction {
+        parts.push(instruction.to_string());
+    }
     if dropped > 0 {
-        parts.push(format!("[conversation so far — {dropped} earlier message(s) omitted]"));
+        parts.push(format!(
+            "[conversation so far — {dropped} earlier message(s) omitted]"
+        ));
     }
     parts.extend(blocks[dropped..].iter().map(|block| block.body.clone()));
     let mut text = parts.join("\n\n");
+    if text.is_empty() {
+        text.push_str("(empty)");
+    }
     if text.len() > FRAME_LIMIT {
         truncated = true;
         text = util::cap_middle(&text, FRAME_LIMIT, TRUNCATED);
@@ -230,7 +294,8 @@ pub fn payload(request: &Request, text: &str, custom_prompt: &str, tools_active:
         "agent_mode": request.mode
     });
     if !custom_prompt.is_empty() {
-        payload["system_prompt"] = json!("Follow the application instructions supplied for this turn.");
+        payload["system_prompt"] =
+            json!("Follow the application instructions supplied for this turn.");
         payload["custom_prompt"] = json!(custom_prompt);
     }
     if let Some(effort) = request.effort {
@@ -314,9 +379,15 @@ mod tests {
     fn rejects_unsupported_request_shapes() {
         assert!(prepare(&json!({ "messages": [{ "role": "user", "content": "x" }] })).is_err());
         assert!(prepare(&json!({ "model": "m", "messages": [] })).is_err());
-        assert!(prepare(&json!({ "model": "m", "messages": [{ "role": "user", "content": "x" }], "n": 2 })).is_err());
+        assert!(prepare(
+            &json!({ "model": "m", "messages": [{ "role": "user", "content": "x" }], "n": 2 })
+        )
+        .is_err());
         assert!(prepare(&json!({ "model": "m", "messages": [{ "role": "user", "content": "x" }], "response_format": { "type": "json_object" } })).is_err());
-        assert!(prepare(&json!({ "model": "m", "messages": [{ "role": "user", "content": 5 }] })).is_err());
+        assert!(
+            prepare(&json!({ "model": "m", "messages": [{ "role": "user", "content": 5 }] }))
+                .is_err()
+        );
         assert!(prepare(&json!({ "model": "m", "messages": [{ "role": "user", "content": "x" }], "stream": "yes" })).is_err());
     }
 }

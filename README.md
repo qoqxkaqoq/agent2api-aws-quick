@@ -40,9 +40,9 @@
 
 ## 登录区域支持
 
-OIDC 授权步骤按 AWS 目录区域选择回调配置，当前覆盖 15 个区域：
-us-east-1、us-east-2、us-west-1、us-west-2、ca-central-1、sa-east-1、eu-central-1、eu-west-1、eu-west-2、eu-west-3、eu-north-1、eu-south-1、eu-south-2、ap-southeast-1、ap-southeast-2、ap-northeast-1、ap-northeast-2、ap-south-1、ap-south-2。
-其他区域会在登录时提示“不在插件声明范围内”。
+网页登录第二跳（OIDC 授权码回调）按 AWS 目录区域选择回调配置，受宿主授权来源上限约束，当前覆盖 15 个区域：
+us-east-1、us-east-2、us-west-1、us-west-2、ca-central-1、sa-east-1、eu-central-1、eu-west-1、eu-west-2、eu-north-1、eu-south-1、ap-southeast-1、ap-southeast-2、ap-northeast-1、ap-northeast-2。
+其他区域（如 eu-south-2、eu-west-3、ap-south-1）在网页登录时会提示“暂不支持网页登录”，可改用「导入会话 JSON」导入该区域的会话（令牌刷新与对话不受上述 15 个区域限制）。
 
 ## 开发
 

@@ -26,7 +26,9 @@ pub struct Login {
 }
 
 fn origin_of(url: &str) -> Option<String> {
-    Url::parse(url).ok().map(|url| url.origin().ascii_serialization())
+    Url::parse(url)
+        .ok()
+        .map(|url| url.origin().ascii_serialization())
 }
 
 /// 确认请求地址落在 wasm.json 已声明的来源内（精确 OIDC 来源或数据面通配）。
@@ -54,16 +56,25 @@ pub fn post_json(url: &str, body: &Value, bearer: Option<&str>) -> Result<Value>
     if let Some(bearer) = bearer.filter(|bearer| !bearer.is_empty()) {
         headers["Authorization"] = json!(format!("Bearer {bearer}"));
     }
-    let mut response = http::open_timeout("POST", url, headers, Some(body), HTTP_TIMEOUT_MS)?;
+    let response = http::open_timeout("POST", url, headers, Some(body), HTTP_TIMEOUT_MS)?;
     let status = response.status;
     let bytes = response.bytes(RESPONSE_LIMIT)?;
     let parsed = serde_json::from_slice::<Value>(&bytes).ok();
     if !(200..300).contains(&status) {
         let snippet = util::cap_bytes(&String::from_utf8_lossy(&bytes), 300, "…");
         let error = match status {
-            401 | 403 => errors::login_expired(&format!("Amazon Quick 拒绝了请求（HTTP {status}）：{snippet}")),
-            _ => Error::http(502, format!("Amazon Quick 接口返回 HTTP {status}：{snippet}"))
-                .with_code(format!("aws_quick_http_{status}")),
+            401 | 403 => errors::login_expired(&format!(
+                "Amazon Quick 拒绝了请求（HTTP {status}）：{snippet}"
+            )),
+            429 => errors::quota(
+                &format!("Amazon Quick 触发限流或用量上限（HTTP 429）：{snippet}"),
+                None,
+            ),
+            _ => Error::http(
+                502,
+                format!("Amazon Quick 接口返回 HTTP {status}：{snippet}"),
+            )
+            .with_code(format!("aws_quick_http_{status}")),
         };
         return Err(Error {
             upstream_code: parsed.as_ref().and_then(parsed_code),
@@ -74,11 +85,17 @@ pub fn post_json(url: &str, body: &Value, bearer: Option<&str>) -> Result<Value>
 }
 
 fn parsed_code(body: &Value) -> Option<i64> {
-    body["code"].as_i64().or_else(|| body["error_code"].as_i64())
+    body["code"]
+        .as_i64()
+        .or_else(|| body["error_code"].as_i64())
 }
 
 fn oidc_url(region: &str, path: &str) -> Result<String> {
-    Ok(format!("{}/{}", endpoints::oidc_origin(region).ok_or_else(|| invalid_region(region))?, path))
+    Ok(format!(
+        "{}/{}",
+        endpoints::oidc_origin(region).ok_or_else(|| invalid_region(region))?,
+        path
+    ))
 }
 
 fn invalid_region(region: &str) -> Error {
@@ -86,8 +103,15 @@ fn invalid_region(region: &str) -> Error {
 }
 
 /// 动态注册公共客户端；授权码与刷新令牌两种 grant，回调地址必须与第二跳租约一致。
-pub fn register_client(region: &str, issuer_url: &str, redirect_uris: &[String]) -> Result<(String, String)> {
-    if issuer_url.len() > 2048 || !issuer_url.starts_with("https://") || issuer_url.contains(char::is_control) {
+pub fn register_client(
+    region: &str,
+    issuer_url: &str,
+    redirect_uris: &[String],
+) -> Result<(String, String)> {
+    if issuer_url.len() > 2048
+        || !issuer_url.starts_with("https://")
+        || issuer_url.contains(char::is_control)
+    {
         return Err(errors::invalid("登录回调给出的 issuerUrl 无效"));
     }
     let reply = post_json(
@@ -106,11 +130,21 @@ pub fn register_client(region: &str, issuer_url: &str, redirect_uris: &[String])
     if client_id.is_empty() {
         return Err(errors::upstream("OIDC 客户端注册未返回 clientId"));
     }
-    Ok((client_id, util::text(&reply, &["clientSecret", "client_secret"])))
+    Ok((
+        client_id,
+        util::text(&reply, &["clientSecret", "client_secret"]),
+    ))
 }
 
-pub fn authorize_url(region: &str, client_id: &str, redirect_uri: &str, state: &str, challenge: &str) -> Result<String> {
-    let mut url = Url::parse(&oidc_url(region, "authorize")?).map_err(|_| errors::upstream("OIDC 授权地址无效"))?;
+pub fn authorize_url(
+    region: &str,
+    client_id: &str,
+    redirect_uri: &str,
+    state: &str,
+    challenge: &str,
+) -> Result<String> {
+    let mut url = Url::parse(&oidc_url(region, "authorize")?)
+        .map_err(|_| errors::upstream("OIDC 授权地址无效"))?;
     url.query_pairs_mut()
         .append_pair("response_type", "code")
         .append_pair("client_id", client_id)
@@ -147,7 +181,9 @@ pub fn exchange(
 
 pub fn refresh(region: &str, session: &Session) -> Result<Tokens> {
     if session.refresh_token.is_empty() {
-        return Err(errors::login_expired("账号没有 refresh_token，无法续期，请重新登录"));
+        return Err(errors::login_expired(
+            "账号没有 refresh_token，无法续期，请重新登录",
+        ));
     }
     token_request(
         region,
@@ -161,7 +197,11 @@ pub fn refresh(region: &str, session: &Session) -> Result<Tokens> {
 
 /// 规范化 `user-info` 回应；字段名在 snake_case 与 camelCase 间摇摆，两者都接受。
 pub fn normalize_user_info(raw: &Value) -> Value {
-    let source = if raw.get("userInfo").is_some_and(Value::is_object) { &raw["userInfo"] } else { raw };
+    let source = if raw.get("userInfo").is_some_and(Value::is_object) {
+        &raw["userInfo"]
+    } else {
+        raw
+    };
     let pick = |keys: &[&str]| util::text(source, keys);
     let mut info = json!({});
     for (key, keys) in [
@@ -169,7 +209,10 @@ pub fn normalize_user_info(raw: &Value) -> Value {
         ("user_name", &["userName", "user_name", "username"][..]),
         ("display_name", &["displayName", "display_name"][..]),
         ("user_arn", &["userArn", "user_arn"][..]),
-        ("aws_account_id", &["awsAccountId", "aws_account_id", "accountId"][..]),
+        (
+            "aws_account_id",
+            &["awsAccountId", "aws_account_id", "accountId"][..],
+        ),
         ("account_name", &["accountName", "account_name"][..]),
         ("role", &["role"][..]),
         ("identity_type", &["identityType", "identity_type"][..]),
@@ -185,11 +228,13 @@ pub fn normalize_user_info(raw: &Value) -> Value {
 pub fn user_info(tenant_url: &str, access_token: &str) -> Result<Value> {
     let base = tenant_url.trim_end_matches('/');
     if base.is_empty() {
-        return Err(errors::upstream("登录回调没有提供 tenantUrl，无法读取账号信息"));
+        return Err(errors::upstream(
+            "登录回调没有提供 tenantUrl，无法读取账号信息",
+        ));
     }
     let url = format!("{base}/integration/quick-work/user-info");
     let reply = post_json(&url, &json!({}), Some(access_token))?;
-    Ok(normalize_user_info(&reply.body))
+    Ok(normalize_user_info(&reply))
 }
 
 /// 登录回调里的租户地址必须是插件声明范围内的数据面主机。
@@ -202,7 +247,8 @@ pub fn normalize_tenant(raw: &str) -> Result<String> {
     } else {
         format!("https://{trimmed}")
     };
-    let url = Url::parse(&candidate).map_err(|_| errors::invalid("登录回调给出的 tenantUrl 无效"))?;
+    let url =
+        Url::parse(&candidate).map_err(|_| errors::invalid("登录回调给出的 tenantUrl 无效"))?;
     let host = url.host_str().unwrap_or("");
     if url.port_or_known_default() != Some(443)
         || !url.username().is_empty()
@@ -211,11 +257,16 @@ pub fn normalize_tenant(raw: &str) -> Result<String> {
         || url.fragment().is_some()
         || (!url.path().is_empty() && url.path() != "/")
     {
-        return Err(errors::invalid("登录回调给出的 tenantUrl 不是规范的 HTTPS 来源"));
+        return Err(errors::invalid(
+            "登录回调给出的 tenantUrl 不是规范的 HTTPS 来源",
+        ));
     }
     if !endpoints::data_plane_host(host) {
-        return Err(Error::http(403, "登录回调指向的 Amazon Quick 数据面主机不在插件声明范围内")
-            .with_code("forbidden"));
+        return Err(Error::http(
+            403,
+            "登录回调指向的 Amazon Quick 数据面主机不在插件声明范围内",
+        )
+        .with_code("forbidden"));
     }
     Ok(format!("https://{host}"))
 }
@@ -233,6 +284,16 @@ pub fn build_session(tokens: &Tokens, login: &Login, now: i64) -> Session {
         .and_then(|url| url.host_str().map(str::to_string))
         .unwrap_or_default();
     let info = &login.info;
+    let arn = util::text(info, &["user_arn"]);
+    let actor_arn = if !arn.is_empty() {
+        arn
+    } else {
+        claims["sub"]
+            .as_str()
+            .filter(|sub| sub.starts_with("arn:"))
+            .unwrap_or("")
+            .to_string()
+    };
     Session {
         access_token: tokens.access.clone(),
         refresh_token: tokens.refresh.clone(),
@@ -244,9 +305,7 @@ pub fn build_session(tokens: &Tokens, login: &Login, now: i64) -> Session {
         issuer_url: login.issuer_url.clone(),
         tenant_url: login.tenant_url.clone(),
         ws_host: host,
-        actor_arn: util::text(info, &["user_arn"])
-            .or_else(|| claims["sub"].as_str().filter(|sub| sub.starts_with("arn:")).map(str::to_string))
-            .unwrap_or_default(),
+        actor_arn,
         aws_account_id: util::text(info, &["aws_account_id"]),
         region: login.region.clone(),
         email: util::text(info, &["email"]),
@@ -289,7 +348,10 @@ mod tests {
     #[test]
     fn declared_origins_guard_requests() {
         assert!(ensure_declared("https://oidc.us-east-1.amazonaws.com/token").is_ok());
-        assert!(ensure_declared("https://qbs-cell001.dp.appintegrations.us-east-1.prod.plato.ai.aws.dev/x").is_ok());
+        assert!(ensure_declared(
+            "https://qbs-cell001.dp.appintegrations.us-east-1.prod.plato.ai.aws.dev/x"
+        )
+        .is_ok());
         assert!(ensure_declared("https://oidc.mars-1.amazonaws.com/token").is_err());
         assert!(ensure_declared("https://evil.example.com/token").is_err());
     }
@@ -297,7 +359,10 @@ mod tests {
     #[test]
     fn tenant_normalization_rejects_foreign_hosts() {
         assert_eq!(
-            normalize_tenant("https://qbs-cell001.dp.appintegrations.us-east-1.prod.plato.ai.aws.dev/").unwrap(),
+            normalize_tenant(
+                "https://qbs-cell001.dp.appintegrations.us-east-1.prod.plato.ai.aws.dev/"
+            )
+            .unwrap(),
             "https://qbs-cell001.dp.appintegrations.us-east-1.prod.plato.ai.aws.dev"
         );
         assert_eq!(
@@ -305,20 +370,31 @@ mod tests {
             "https://cell001.dp.appintegrations.us-east-1.prod.plato.ai.aws.dev"
         );
         assert!(normalize_tenant("https://evil.example.com").is_err());
-        assert!(normalize_tenant("http://cell001.dp.appintegrations.us-east-1.prod.plato.ai.aws.dev").is_err());
+        assert!(normalize_tenant(
+            "http://cell001.dp.appintegrations.us-east-1.prod.plato.ai.aws.dev"
+        )
+        .is_err());
     }
 
     #[test]
     fn user_info_and_session_build() {
-        let info = normalize_user_info(&json!({ "userInfo": { "emailAddress": "a@b.c", "userArn": "arn:aws:x", "accountId": "123" } }));
+        let info = normalize_user_info(
+            &json!({ "userInfo": { "emailAddress": "a@b.c", "userArn": "arn:aws:x", "accountId": "123" } }),
+        );
         assert_eq!(info["email"], "a@b.c");
         assert_eq!(info["user_arn"], "arn:aws:x");
         assert_eq!(info["aws_account_id"], "123");
-        let tokens = Tokens { access: "a".into(), refresh: "r".into(), id_token: String::new(), expires_in: 3600 };
+        let tokens = Tokens {
+            access: "a".into(),
+            refresh: "r".into(),
+            id_token: String::new(),
+            expires_in: 3600,
+        };
         let login = Login {
             region: "us-east-1".into(),
             issuer_url: "https://oidc.us-east-1.amazonaws.com".into(),
-            tenant_url: "https://qbs-cell001.dp.appintegrations.us-east-1.prod.plato.ai.aws.dev".into(),
+            tenant_url: "https://qbs-cell001.dp.appintegrations.us-east-1.prod.plato.ai.aws.dev"
+                .into(),
             client_id: "cid".into(),
             client_secret: "cs".into(),
             info,

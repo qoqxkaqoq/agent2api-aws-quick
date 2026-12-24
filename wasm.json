@@ -20,15 +20,24 @@
     "errors.v1"
   ],
   "managed_login": {
-    "methods": [0],
+    "methods": [
+      0
+    ],
     "custom_loopback_profiles": [
       {
         "id": "aws-quick.discovery.v1",
         "method": 0,
         "host": "127.0.0.1",
         "path": "/callback",
-        "ports": [43641, 45217, 53187, 61234],
-        "authorization_origins": ["https://quick.aws.com"],
+        "ports": [
+          43641,
+          45217,
+          53187,
+          61234
+        ],
+        "authorization_origins": [
+          "https://quick.aws.com"
+        ],
         "require_state": true,
         "state_param": "nonce",
         "code_param": "issuerUrl",
@@ -39,7 +48,12 @@
         "method": 0,
         "host": "127.0.0.1",
         "path": "/",
-        "ports": [43641, 45217, 53187, 61234],
+        "ports": [
+          43641,
+          45217,
+          53187,
+          61234
+        ],
         "authorization_origins": [
           "https://oidc.us-east-1.amazonaws.com",
           "https://oidc.us-west-2.amazonaws.com",
@@ -52,7 +66,12 @@
         "method": 0,
         "host": "127.0.0.1",
         "path": "/",
-        "ports": [43641, 45217, 53187, 61234],
+        "ports": [
+          43641,
+          45217,
+          53187,
+          61234
+        ],
         "authorization_origins": [
           "https://oidc.us-east-2.amazonaws.com",
           "https://oidc.us-west-1.amazonaws.com",
@@ -65,12 +84,17 @@
         "method": 0,
         "host": "127.0.0.1",
         "path": "/",
-        "ports": [43641, 45217, 53187, 61234],
+        "ports": [
+          43641,
+          45217,
+          53187,
+          61234
+        ],
         "authorization_origins": [
           "https://oidc.eu-south-1.amazonaws.com",
-          "https://oidc.eu-south-2.amazonaws.com",
           "https://oidc.ap-southeast-1.amazonaws.com",
-          "https://oidc.ap-southeast-2.amazonaws.com"
+          "https://oidc.ap-southeast-2.amazonaws.com",
+          "https://oidc.ap-northeast-1.amazonaws.com"
         ]
       },
       {
@@ -78,9 +102,13 @@
         "method": 0,
         "host": "127.0.0.1",
         "path": "/",
-        "ports": [43641, 45217, 53187, 61234],
+        "ports": [
+          43641,
+          45217,
+          53187,
+          61234
+        ],
         "authorization_origins": [
-          "https://oidc.ap-northeast-1.amazonaws.com",
           "https://oidc.ap-northeast-2.amazonaws.com",
           "https://oidc.ca-central-1.amazonaws.com",
           "https://oidc.sa-east-1.amazonaws.com"
@@ -98,7 +126,6 @@
       "https://oidc.eu-west-2.amazonaws.com",
       "https://oidc.eu-north-1.amazonaws.com",
       "https://oidc.eu-south-1.amazonaws.com",
-      "https://oidc.eu-south-2.amazonaws.com",
       "https://oidc.ap-southeast-1.amazonaws.com",
       "https://oidc.ap-southeast-2.amazonaws.com",
       "https://oidc.ap-northeast-1.amazonaws.com",
@@ -144,24 +171,39 @@
     "https://oidc.us-west-1.amazonaws.com",
     "https://oidc.us-west-2.amazonaws.com",
     "https://*.dp.appintegrations.us-east-1.prod.plato.ai.aws.dev",
-    "https://*.dp.appintegrations.us-east-2.prod.plato.ai.aws.dev",
-    "https://*.dp.appintegrations.us-west-1.prod.plato.ai.aws.dev",
-    "https://*.dp.appintegrations.us-west-2.prod.plato.ai.aws.dev",
-    "https://*.dp.appintegrations.ca-central-1.prod.plato.ai.aws.dev",
-    "https://*.dp.appintegrations.sa-east-1.prod.plato.ai.aws.dev",
     "https://*.dp.appintegrations.eu-central-1.prod.plato.ai.aws.dev",
-    "https://*.dp.appintegrations.eu-west-1.prod.plato.ai.aws.dev",
-    "https://*.dp.appintegrations.eu-west-2.prod.plato.ai.aws.dev",
-    "https://*.dp.appintegrations.eu-west-3.prod.plato.ai.aws.dev",
-    "https://*.dp.appintegrations.eu-north-1.prod.plato.ai.aws.dev",
-    "https://*.dp.appintegrations.eu-south-1.prod.plato.ai.aws.dev",
-    "https://*.dp.appintegrations.eu-south-2.prod.plato.ai.aws.dev",
+    "https://*.dp.appintegrations.af-south-1.prod.plato.ai.aws.dev",
+    "https://*.dp.appintegrations.ap-east-1.prod.plato.ai.aws.dev",
+    "https://*.dp.appintegrations.ap-east-2.prod.plato.ai.aws.dev",
+    "https://*.dp.appintegrations.ap-northeast-1.prod.plato.ai.aws.dev",
+    "https://*.dp.appintegrations.ap-northeast-2.prod.plato.ai.aws.dev",
+    "https://*.dp.appintegrations.ap-northeast-3.prod.plato.ai.aws.dev",
     "https://*.dp.appintegrations.ap-south-1.prod.plato.ai.aws.dev",
     "https://*.dp.appintegrations.ap-south-2.prod.plato.ai.aws.dev",
     "https://*.dp.appintegrations.ap-southeast-1.prod.plato.ai.aws.dev",
     "https://*.dp.appintegrations.ap-southeast-2.prod.plato.ai.aws.dev",
-    "https://*.dp.appintegrations.ap-northeast-1.prod.plato.ai.aws.dev",
-    "https://*.dp.appintegrations.ap-northeast-2.prod.plato.ai.aws.dev"
+    "https://*.dp.appintegrations.ap-southeast-3.prod.plato.ai.aws.dev",
+    "https://*.dp.appintegrations.ap-southeast-4.prod.plato.ai.aws.dev",
+    "https://*.dp.appintegrations.ap-southeast-5.prod.plato.ai.aws.dev",
+    "https://*.dp.appintegrations.ap-southeast-6.prod.plato.ai.aws.dev",
+    "https://*.dp.appintegrations.ap-southeast-7.prod.plato.ai.aws.dev",
+    "https://*.dp.appintegrations.ca-central-1.prod.plato.ai.aws.dev",
+    "https://*.dp.appintegrations.ca-west-1.prod.plato.ai.aws.dev",
+    "https://*.dp.appintegrations.eu-central-2.prod.plato.ai.aws.dev",
+    "https://*.dp.appintegrations.eu-north-1.prod.plato.ai.aws.dev",
+    "https://*.dp.appintegrations.eu-south-1.prod.plato.ai.aws.dev",
+    "https://*.dp.appintegrations.eu-south-2.prod.plato.ai.aws.dev",
+    "https://*.dp.appintegrations.eu-west-1.prod.plato.ai.aws.dev",
+    "https://*.dp.appintegrations.eu-west-2.prod.plato.ai.aws.dev",
+    "https://*.dp.appintegrations.eu-west-3.prod.plato.ai.aws.dev",
+    "https://*.dp.appintegrations.il-central-1.prod.plato.ai.aws.dev",
+    "https://*.dp.appintegrations.me-central-1.prod.plato.ai.aws.dev",
+    "https://*.dp.appintegrations.me-south-1.prod.plato.ai.aws.dev",
+    "https://*.dp.appintegrations.mx-central-1.prod.plato.ai.aws.dev",
+    "https://*.dp.appintegrations.sa-east-1.prod.plato.ai.aws.dev",
+    "https://*.dp.appintegrations.us-east-2.prod.plato.ai.aws.dev",
+    "https://*.dp.appintegrations.us-west-1.prod.plato.ai.aws.dev",
+    "https://*.dp.appintegrations.us-west-2.prod.plato.ai.aws.dev"
   ],
   "memory_mib": 128,
   "concurrency": 4

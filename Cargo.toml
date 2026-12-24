@@ -19,6 +19,9 @@ base64 = "0.22"
 sha2 = "0.10"
 url = "2"
 
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+agent2api-provider-protocol = { git = "https://github.com/ProvidersPlugin/Agent2Providers.git", rev = "06f39dd8b81ffddc7bb4892c68c6e7eda00cdd4e" }
+
 [profile.release]
 opt-level = "s"
 lto = true

@@ -3,17 +3,14 @@
 //! 失败不重发授权码、不延长原流程期限。
 
 use agent2api_wasm_sdk::{
-    self as sdk,
-    json,
+    self as sdk, json,
     login::managed,
     state::{self, Scope, Snapshot},
     Error, Result, Value,
 };
 use url::Url;
 
-use crate::{
-    account, credentials::LOGIN_TTL_MS, endpoints, errors, oauth, util,
-};
+use crate::{account, credentials::LOGIN_TTL_MS, endpoints, errors, oauth, util};
 
 const KEY: &str = "aws-quick.oauth";
 const SCHEMA: u32 = 1;
@@ -23,7 +20,10 @@ pub fn methods() -> Value {
     json!({ "methods": [
         {
             "methodIndex": 0, "type": "oauth", "label": "Amazon Quick 网页登录",
-            "instructions": INSTRUCTIONS, "prompts": [],
+            "instructions": INSTRUCTIONS,
+            "prompts": [
+                { "key": "name", "type": "text", "label": "备注名", "optional": true }
+            ],
             "browserMode": "choice", "manualCallback": true, "callbackInput": "url",
             "validatesCallback": true, "localOnly": false
         },
@@ -40,7 +40,8 @@ pub fn methods() -> Value {
 }
 
 fn invalid() -> Error {
-    Error::http(409, "Amazon Quick 登录流程已失效或阶段不一致，请重新发起").with_code("aws_quick_login_invalid")
+    Error::http(409, "Amazon Quick 登录流程已失效或阶段不一致，请重新发起")
+        .with_code("aws_quick_login_invalid")
 }
 
 fn failed(message: &str) -> Value {
@@ -49,7 +50,9 @@ fn failed(message: &str) -> Value {
 
 fn nonce_like(value: &str) -> bool {
     (16..=256).contains(&value.len())
-        && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
 }
 
 fn context(params: &Value) -> Result<managed::Context> {
@@ -91,7 +94,14 @@ fn ttl(context: &managed::Context) -> Result<i64> {
 
 fn save(before: &Snapshot, value: Value, context: &managed::Context) -> Result<Snapshot> {
     if !before.compatible
-        || !state::compare_exchange(Scope::Login, KEY, SCHEMA, before.revision, value.clone(), ttl(context)?)?
+        || !state::compare_exchange(
+            Scope::Login,
+            KEY,
+            SCHEMA,
+            before.revision,
+            value.clone(),
+            ttl(context)?,
+        )?
     {
         return Err(invalid());
     }
@@ -104,7 +114,14 @@ fn save(before: &Snapshot, value: Value, context: &managed::Context) -> Result<S
 
 fn clear(before: &Snapshot) -> Result<()> {
     if !before.compatible
-        || !state::compare_exchange(Scope::Login, KEY, SCHEMA, before.revision, Value::Null, 1000)?
+        || !state::compare_exchange(
+            Scope::Login,
+            KEY,
+            SCHEMA,
+            before.revision,
+            Value::Null,
+            1000,
+        )?
     {
         return Err(invalid());
     }
@@ -113,6 +130,19 @@ fn clear(before: &Snapshot) -> Result<()> {
         return Err(invalid());
     }
     Ok(())
+}
+
+/// 只清理仍属于本 flow 的快照，避免迟到失败覆盖用户新发起的登录。
+fn clear_if_current(context: &managed::Context) {
+    if let Ok(latest) = state::get(Scope::Login, KEY, SCHEMA) {
+        if latest.compatible
+            && !latest.value.is_null()
+            && latest.value["flow"] == context.flow
+            && latest.value["expiresAt"].as_i64() == Some(context.expires_at)
+        {
+            let _ = clear(&latest);
+        }
+    }
 }
 
 fn current(context: &managed::Context) -> Result<Snapshot> {
@@ -138,30 +168,26 @@ struct Lease {
 }
 
 impl Lease {
-    fn open(profile: &str, expected: &str) -> Result<Self> {
-        let value = sdk::host("login.loopback.open", json!({ "profile": profile, "expected": expected }))?;
-        let id = value["leaseId"]
-            .as_str()
-            .filter(|id| nonce_like(id))
-            .ok_or_else(invalid)?
-            .to_string();
-        let url = value["callbackUrl"]
-            .as_str()
-            .filter(|url| url.len() <= 256 && !url.contains('?'))
-            .ok_or_else(invalid)?
-            .to_string();
-        let parsed = Url::parse(&url).map_err(|_| invalid())?;
-        let port = parsed
-            .port()
-            .or_else(|| (parsed.scheme() == "http").then_some(80))
-            .ok_or_else(invalid)?;
-        if parsed.scheme() != "http" || parsed.host_str() != Some("127.0.0.1") || port < 1024 {
+    fn open(profile: &str, context: &managed::Context) -> Result<Self> {
+        let value = managed::open_loopback(profile, &context.interaction)?;
+        let lease = Self {
+            id: value.lease_id,
+            url: value.callback_url,
+            port: 0,
+        };
+        let parsed = Url::parse(&lease.url).map_err(|_| invalid())?;
+        let port = parsed.port().ok_or_else(invalid)?;
+        if !nonce_like(&lease.id)
+            || lease.url.len() > 256
+            || parsed.scheme() != "http"
+            || parsed.host_str() != Some("127.0.0.1")
+            || port < 1024
+            || parsed.query().is_some()
+            || value.expires_at <= util::now()?
+        {
             return Err(invalid());
         }
-        if value["expiresAt"].as_i64().is_none_and(|| false) {
-            return Err(invalid());
-        }
-        Ok(Self { id, url, port })
+        Ok(Self { port, ..lease })
     }
 
     fn value(&self) -> Value {
@@ -170,7 +196,11 @@ impl Lease {
 
     fn from_saved(value: &Value, profile_path: &str) -> Result<Self> {
         let lease = Self {
-            id: value["id"].as_str().filter(|id| nonce_like(id)).ok_or_else(invalid)?.to_string(),
+            id: value["id"]
+                .as_str()
+                .filter(|id| nonce_like(id))
+                .ok_or_else(invalid)?
+                .to_string(),
             url: value["url"].as_str().ok_or_else(invalid)?.to_string(),
             port: 0,
         };
@@ -179,36 +209,53 @@ impl Lease {
             || parsed.host_str() != Some("127.0.0.1")
             || parsed.path() != profile_path
             || parsed.query().is_some()
+            || lease.url.split('?').next() != Some(lease.url.as_str())
         {
             return Err(invalid());
         }
-        let port = parsed.port().filter(|port| *port >= 1024).ok_or_else(invalid)?;
+        let port = parsed
+            .port()
+            .filter(|port| *port >= 1024)
+            .ok_or_else(invalid)?;
         Ok(Self { port, ..lease })
     }
 }
 
-fn publish(expected: &str, title: &str, message: &str, url: &str, lease: &Lease) -> Result<String> {
-    let step = managed::publish_browser(expected, title, message, url, &lease.id)?;
+fn publish(
+    context: &managed::Context,
+    title: &str,
+    message: &str,
+    url: &str,
+    lease: &Lease,
+) -> Result<String> {
+    let step = managed::publish_browser(&context.interaction, title, message, url, &lease.id)?;
     let id = step["id"]
         .as_str()
         .filter(|id| nonce_like(id))
         .ok_or_else(invalid)?
         .to_string();
-    if id == expected
+    if id == context.interaction
         || step["type"] != "managed"
+        || step["provider"] != context.provider
+        || step["flow"] != context.flow
+        || step["methodIndex"].as_u64() != Some(context.method_index)
         || step["status"] != "ready"
+        || step["expiresAt"].as_i64() != Some(context.expires_at)
+        || !step["captcha"].is_null()
         || step["browser"]["url"] != url
         || step["browser"]["manualCallback"] != true
+        || step["browser"]["callbackInput"] != "url"
     {
         return Err(invalid());
     }
     Ok(id)
 }
 
-/// 回调地址必须精确落在当前租约上；查询参数只保留白名单键且不得重复。
-fn callback(input: &Value, lease: &Lease) -> Result<Url> {
+/// 回调地址必须精确落在当前租约上；与宿主 loopback::check 的基址约束保持一致。
+fn parse_callback(input: &Value, lease: &Lease) -> Result<Url> {
     let raw = input["url"]
         .as_str()
+        .or_else(|| input.as_str())
         .filter(|raw| {
             !raw.is_empty()
                 && raw.len() <= 8192
@@ -234,13 +281,19 @@ fn callback(input: &Value, lease: &Lease) -> Result<Url> {
     Ok(url)
 }
 
-fn query<'a>(url: &'a Url, allowed: &[&str]) -> Result<Vec<(String, String)>> {
-    let mut pairs = Vec::new();
+/// 查询串校验：限制数量、键值长度、控制字符、重复键与替换字符；不拒绝多余的非关键参数，
+/// 只由 `get` 读取白名单字段（与上游 URLSearchParams 行为一致）。
+fn query(url: &Url) -> Result<Vec<(String, String)>> {
+    let mut pairs: Vec<(String, String)> = Vec::new();
     for (key, value) in url.query_pairs() {
-        if !allowed.contains(&key.as_ref())
+        if pairs.len() >= 32
+            || key.is_empty()
+            || key.len() > 128
             || value.len() > 8192
+            || key.chars().any(char::is_control)
             || value.chars().any(char::is_control)
-            || pairs.iter().any(|(seen, _)| seen.as_str() == key)
+            || value.contains('\u{fffd}')
+            || pairs.iter().any(|(seen, _)| seen == key.as_ref())
         {
             return Err(invalid());
         }
@@ -249,28 +302,39 @@ fn query<'a>(url: &'a Url, allowed: &[&str]) -> Result<Vec<(String, String)>> {
     Ok(pairs)
 }
 
-fn get<'a>(pairs: &'a [(String, String)], key: &str) -> Option<&'a str> {
-    pairs.iter().find(|(name, _)| name == key).map(|(_, value)| value.as_str())
+fn get<'a>(pairs: &'a [(String, String)], keys: &[&str]) -> Option<&'a str> {
+    keys.iter()
+        .find_map(|key| {
+            pairs
+                .iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| value.as_str())
+        })
+        .filter(|value| !value.is_empty())
 }
 
 fn denied(pairs: &[(String, String)]) -> Option<Value> {
-    let error = get(pairs, "error")?;
-    let description = get(pairs, "error_description").unwrap_or("");
+    let error = get(pairs, &["error"])?;
+    let description = get(pairs, &["error_description"]).unwrap_or("");
     Some(failed(&format!("Amazon 登录被拒绝：{error} {description}")))
 }
 
 pub fn start(params: &Value) -> Result<Value> {
-    if params["payload"]["methodIndex"].as_u64().is_some_and(|index| index != 0)
+    if params["payload"]["methodIndex"]
+        .as_u64()
+        .is_some_and(|index| index != 0)
         || params["method"].as_str() != Some("browser")
     {
-        return Err(errors::invalid("会话 JSON 请通过添加账号表单提交，不发起网页登录"));
+        return Err(errors::invalid(
+            "会话 JSON 请通过添加账号表单提交，不发起网页登录",
+        ));
     }
     let context = context(params)?;
     let inputs = params["payload"]["inputs"].as_object();
     if inputs.is_some_and(|fields| {
-        fields
-            .iter()
-            .any(|(key, value)| key != "name" || !value.is_string() || value.as_str().is_none_or(|v| v.len() > 200))
+        fields.iter().any(|(key, value)| {
+            key != "name" || !value.is_string() || value.as_str().is_none_or(|v| v.len() > 200)
+        })
     }) {
         return Err(errors::invalid("Amazon Quick 登录包含未声明字段"));
     }
@@ -284,9 +348,16 @@ pub fn start(params: &Value) -> Result<Value> {
         return Err(invalid());
     }
     let attempt = util::nonce(24)?;
-    save(&before, json!({ "phase": "reserving", "flow": context.flow, "attempt": attempt }), &context)?;
+    save(
+        &before,
+        json!({
+            "phase": "reserving", "flow": context.flow, "interaction": context.interaction,
+            "expiresAt": context.expires_at, "attempt": attempt
+        }),
+        &context,
+    )?;
     let result = (|| {
-        let lease = Lease::open(endpoints::DISCOVERY_PROFILE, &context.interaction)?;
+        let lease = Lease::open(endpoints::DISCOVERY_PROFILE, &context)?;
         let nonce = util::nonce(24)?;
         let state_value = util::nonce(24)?;
         let verifier = util::nonce(48)?;
@@ -298,7 +369,7 @@ pub fn start(params: &Value) -> Result<Value> {
             util::query(&nonce)
         );
         let interaction = publish(
-            &context.interaction,
+            &context,
             "Amazon Quick 登录",
             "在打开的 Amazon 页面完成登录。登录成功后浏览器会显示回调回执页，请回到面板继续第二步授权。",
             &url,
@@ -313,7 +384,7 @@ pub fn start(params: &Value) -> Result<Value> {
             json!({
                 "phase": "discovery", "flow": context.flow, "interaction": interaction,
                 "expiresAt": context.expires_at, "lease": lease.value(), "nonce": nonce,
-                "state": state_value, "verifier": verifier, "name": name
+                "state": state_value, "verifier": verifier, "name": name, "attempt": attempt
             }),
             &context,
         )?;
@@ -325,10 +396,7 @@ pub fn start(params: &Value) -> Result<Value> {
     match result {
         Ok(value) => Ok(value),
         Err(error) => {
-            let reserved = state::get(Scope::Login, KEY, SCHEMA)?;
-            if let Ok(reserved) = reserved {
-                let _ = clear(&reserved);
-            }
+            clear_if_current(&context);
             Err(error)
         }
     }
@@ -336,36 +404,53 @@ pub fn start(params: &Value) -> Result<Value> {
 
 fn discovery(context: &managed::Context, snapshot: &Snapshot, input: &Value) -> Result<Value> {
     let lease = Lease::from_saved(&snapshot.value["lease"], "/callback")?;
-    let url = callback(input, &lease)?;
-    let pairs = query(&url, &["nonce", "issuerUrl", "tenantUrl", "account", "idcInstanceId", "idcRegion", "error", "error_description"])?;
+    let url = parse_callback(input, &lease)?;
+    let pairs = query(&url)?;
     if let Some(denied) = denied(&pairs) {
         clear(snapshot)?;
         return Ok(denied);
     }
-    if get(&pairs, "nonce") != Some(snapshot.value["nonce"].as_str().unwrap_or("")) {
+    if get(&pairs, &["nonce"]) != snapshot.value["nonce"].as_str().filter(|s| !s.is_empty()) {
         return Err(invalid());
     }
-    let issuer_url = get(&pairs, "issuerUrl").ok_or_else(invalid)?.to_string();
-    let tenant_raw = get(&pairs, "tenantUrl").unwrap_or("");
-    let region = get(&pairs, "idcRegion").unwrap_or("us-east-1").to_ascii_lowercase();
-    let profile = endpoints::code_profile(&region)
-        .ok_or_else(|| Error::http(400, format!("当前 AWS 目录地区 {region} 暂不支持网页登录，请改用会话 JSON 导入")).with_code("unsupported_region"))?;
-    let tenant_url = if tenant_raw.is_empty() { String::new() } else { oauth::normalize_tenant(tenant_raw)? };
-    // 换码前先占用流程：客户端注册与第二跳监听都在本次调用内完成，不让 poll 并行介入。
+    let issuer_url = get(&pairs, &["issuerUrl", "issuer_url", "issuer"])
+        .ok_or_else(invalid)?
+        .to_string();
+    let tenant_raw = get(&pairs, &["tenantUrl", "tenant_url"]).unwrap_or("");
+    let region = get(&pairs, &["idcRegion", "idc_region"])
+        .unwrap_or("us-east-1")
+        .to_ascii_lowercase();
+    let profile = endpoints::code_profile(&region).ok_or_else(|| {
+        Error::http(
+            400,
+            format!("当前 AWS 目录地区 {region} 暂不支持网页登录，请改用会话 JSON 导入"),
+        )
+        .with_code("unsupported_region")
+    })?;
+    let tenant_url = if tenant_raw.is_empty() {
+        endpoints::DEFAULT_TENANT_URL.to_string()
+    } else {
+        oauth::normalize_tenant(tenant_raw)?
+    };
+    // 注册客户端与第二跳监听都在本次调用内完成；先 CAS 占用流程，不让 poll 并行介入。
     let attempt = util::nonce(24)?;
     let mut reserved = snapshot.value.clone();
     reserved["phase"] = json!("registering");
     reserved["attempt"] = json!(attempt);
-    let reserved = save(snapshot, reserved, context)?;
+    save(snapshot, reserved, context)?;
     let result = (|| {
         let redirect_uris = vec![
             format!("http://127.0.0.1:{}/", lease.port),
             format!("http://127.0.0.1:{}", lease.port),
         ];
-        let (client_id, client_secret) = oauth::register_client(&region, &issuer_url, &redirect_uris)?;
-        let next = Lease::open(profile, &context.interaction)?;
+        let (client_id, client_secret) =
+            oauth::register_client(&region, &issuer_url, &redirect_uris)?;
+        let next = Lease::open(profile, context)?;
         if next.port != lease.port {
-            return Err(Error::http(409, "本机回调端口在两步授权之间被占用，请重新发起登录").with_code("aws_quick_login_invalid"));
+            return Err(
+                Error::http(409, "本机回调端口在两步授权之间被占用，请重新发起登录")
+                    .with_code("aws_quick_login_invalid"),
+            );
         }
         let redirect_uri = next.url.clone();
         let authorize = oauth::authorize_url(
@@ -376,7 +461,7 @@ fn discovery(context: &managed::Context, snapshot: &Snapshot, input: &Value) -> 
             &util::challenge(snapshot.value["verifier"].as_str().unwrap_or("")),
         )?;
         let interaction = publish(
-            &context.interaction,
+            context,
             "Amazon Quick · AWS 授权",
             "租户已识别，客户端已注册。点击打开 AWS 授权页完成第二步；若浏览器在其他设备，请粘贴登录后地址栏里的完整回调地址。",
             &authorize,
@@ -392,7 +477,8 @@ fn discovery(context: &managed::Context, snapshot: &Snapshot, input: &Value) -> 
                 "phase": "code", "flow": context.flow, "interaction": interaction,
                 "expiresAt": context.expires_at, "lease": next.value(), "nonce": snapshot.value["nonce"],
                 "state": snapshot.value["state"], "verifier": snapshot.value["verifier"],
-                "name": snapshot.value["name"], "region": region, "issuer_url": issuer_url,
+                "name": snapshot.value["name"], "attempt": attempt,
+                "region": region, "issuer_url": issuer_url,
                 "tenant_url": tenant_url, "client_id": client_id, "client_secret": client_secret
             }),
             context,
@@ -402,10 +488,7 @@ fn discovery(context: &managed::Context, snapshot: &Snapshot, input: &Value) -> 
     match result {
         Ok(value) => Ok(value),
         Err(error) => {
-            let owned = state::get(Scope::Login, KEY, SCHEMA)?;
-            if let Ok(owned) = owned {
-                let _ = clear(&owned);
-            }
+            clear_if_current(context);
             Err(error)
         }
     }
@@ -413,16 +496,16 @@ fn discovery(context: &managed::Context, snapshot: &Snapshot, input: &Value) -> 
 
 fn code(context: &managed::Context, snapshot: &Snapshot, input: &Value) -> Result<Value> {
     let lease = Lease::from_saved(&snapshot.value["lease"], "/")?;
-    let url = callback(input, &lease)?;
-    let pairs = query(&url, &["code", "state", "error", "error_description", "error_uri"])?;
+    let url = parse_callback(input, &lease)?;
+    let pairs = query(&url)?;
     if let Some(denied) = denied(&pairs) {
         clear(snapshot)?;
         return Ok(denied);
     }
-    if get(&pairs, "state") != Some(snapshot.value["state"].as_str().unwrap_or("")) {
+    if get(&pairs, &["state"]) != snapshot.value["state"].as_str().filter(|s| !s.is_empty()) {
         return Err(invalid());
     }
-    let code = get(&pairs, "code").filter(|code| !code.is_empty()).ok_or_else(invalid)?;
+    let code = get(&pairs, &["code"]).ok_or_else(invalid)?;
     let value = &snapshot.value;
     let region = value["region"].as_str().unwrap_or("us-east-1");
     let redirect_uri = lease.url.clone();
@@ -434,10 +517,16 @@ fn code(context: &managed::Context, snapshot: &Snapshot, input: &Value) -> Resul
         &redirect_uri,
         value["verifier"].as_str().unwrap_or(""),
     );
-    // 授权码只能用一次：换码结果未知时按失败处理，不恢复等待。
+    // 授权码只能用一次：先清除共享流程材料，后续结果绝不允许再次换码。
     clear(snapshot)?;
     let tokens = exchange?;
-    let tenant_url = value["tenant_url"].as_str().unwrap_or("").to_string();
+    ttl(context)?;
+    let tenant_url = value
+        .get("tenant_url")
+        .and_then(Value::as_str)
+        .filter(|url| !url.is_empty())
+        .unwrap_or(endpoints::DEFAULT_TENANT_URL)
+        .to_string();
     let info = oauth::user_info(&tenant_url, &tokens.access)?;
     let device_id = util::uuid()?;
     let login = oauth::Login {
@@ -449,8 +538,9 @@ fn code(context: &managed::Context, snapshot: &Snapshot, input: &Value) -> Resul
         info,
         device_id,
     };
-    let mut session = oauth::build_session(&tokens, &login, util::now()?);
+    let mut session = oauth::build_session(&tokens, &login, util::now_sec()?);
     session.name = value["name"].as_str().map(util::clean).unwrap_or_default();
+    ttl(context)?;
     Ok(sdk::login::done(account::from_session(&session)?))
 }
 
@@ -470,11 +560,8 @@ pub fn callback(params: &Value) -> Result<Value> {
             if errors::host_stop(&error) {
                 return Err(error);
             }
-            // 输入与阶段不符等本地校验失败：流程终止，避免用旧材料重试换码。
-            let latest = state::get(Scope::Login, KEY, SCHEMA)?;
-            if let Ok(latest) = latest {
-                let _ = clear(&latest);
-            }
+            // 本地校验或交换失败：终止本 flow 状态，避免用旧材料重试换码；只清理仍属于本 flow 的记录。
+            clear_if_current(&context);
             Err(error)
         }
     }
@@ -491,15 +578,28 @@ pub fn cancel(params: &Value) -> Result<Value> {
         .as_str()
         .filter(|flow| flow.starts_with("managed_") && nonce_like(flow))
         .ok_or_else(invalid)?;
-    let before = state::get(Scope::Login, KEY, SCHEMA)?;
-    if !before.compatible || !before.value.is_null() && before.value["flow"] != flow {
-        return Err(invalid());
+    for _ in 0..3 {
+        let before = state::get(Scope::Login, KEY, SCHEMA)?;
+        if !before.compatible || !before.value.is_null() && before.value["flow"] != flow {
+            return Err(invalid());
+        }
+        if before.value.is_null() {
+            return Ok(Value::Null);
+        }
+        if state::compare_exchange(
+            Scope::Login,
+            KEY,
+            SCHEMA,
+            before.revision,
+            Value::Null,
+            1000,
+        )? {
+            return Ok(Value::Null);
+        }
     }
-    clear(&before)?;
-    Ok(Value::Null)
+    Err(invalid())
 }
 
-/// 纯函数部分：解析第一跳回调并给出区域与档位，便于单元测试。
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -515,24 +615,64 @@ mod tests {
     #[test]
     fn callback_must_match_lease_exactly() {
         let lease = lease("/callback");
-        let ok = callback(&json!({ "url": "http://127.0.0.1:43641/callback?nonce=abc&issuerUrl=https%3A%2F%2Foidc.us-east-1.amazonaws.com" }), &lease);
+        let ok = parse_callback(
+            &json!({ "url": "http://127.0.0.1:43641/callback?nonce=abc&issuerUrl=https%3A%2F%2Foidc.us-east-1.amazonaws.com" }),
+            &lease,
+        );
         assert!(ok.is_ok());
-        assert!(callback(&json!({ "url": "http://127.0.0.1:43641/callback" }), &lease).is_err());
-        assert!(callback(&json!({ "url": "http://127.0.0.1:43642/callback?nonce=abc" }), &lease).is_err());
-        assert!(callback(&json!({ "url": "http://localhost:43641/callback?nonce=abc" }), &lease).is_err());
-        assert!(callback(&json!({ "url": "http://127.0.0.1:43641/other?nonce=abc" }), &lease).is_err());
-        assert!(callback(&json!({ "url": "http://127.0.0.1:43641/callback?nonce=abc#frag" }), &lease).is_err());
-        assert!(callback(&json!({ "url": "http://user@127.0.0.1:43641/callback?nonce=abc" }), &lease).is_err());
+        assert!(
+            parse_callback(&json!({ "url": "http://127.0.0.1:43641/callback" }), &lease).is_err()
+        );
+        assert!(parse_callback(
+            &json!({ "url": "http://127.0.0.1:43642/callback?nonce=abc" }),
+            &lease
+        )
+        .is_err());
+        assert!(parse_callback(
+            &json!({ "url": "http://localhost:43641/callback?nonce=abc" }),
+            &lease
+        )
+        .is_err());
+        assert!(parse_callback(
+            &json!({ "url": "http://127.0.0.1:43641/other?nonce=abc" }),
+            &lease
+        )
+        .is_err());
+        assert!(parse_callback(
+            &json!({ "url": "http://127.0.0.1:43641/callback?nonce=abc#frag" }),
+            &lease
+        )
+        .is_err());
+        assert!(parse_callback(
+            &json!({ "url": "http://user@127.0.0.1:43641/callback?nonce=abc" }),
+            &lease
+        )
+        .is_err());
     }
 
     #[test]
-    fn query_whitelist_and_duplicates() {
+    fn query_format_duplicates_and_extra_keys() {
         let lease = lease("/");
-        let url = callback(&json!({ "url": "http://127.0.0.1:43641/?code=c&state=s" }), &lease).unwrap();
-        assert_eq!(query(&url, &["code", "state"]).unwrap().len(), 2);
-        assert!(query(&url, &["code"]).is_err());
-        let dup = callback(&json!({ "url": "http://127.0.0.1:43641/?code=a&code=b&state=s" }), &lease).unwrap();
-        assert!(query(&dup, &["code", "state"]).is_err());
+        let url = parse_callback(
+            &json!({ "url": "http://127.0.0.1:43641/?code=c&state=s" }),
+            &lease,
+        )
+        .unwrap();
+        let pairs = query(&url).unwrap();
+        assert_eq!(pairs.len(), 2);
+        assert_eq!(get(&pairs, &["code"]), Some("c"));
+        let extra = parse_callback(
+            &json!({ "url": "http://127.0.0.1:43641/?code=c&state=s&extra=ok" }),
+            &lease,
+        )
+        .unwrap();
+        assert_eq!(query(&extra).unwrap().len(), 3);
+        let dup = parse_callback(
+            &json!({ "url": "http://127.0.0.1:43641/?code=a&code=b&state=s" }),
+            &lease,
+        )
+        .unwrap();
+        assert!(query(&dup).is_err());
     }
 
     #[test]

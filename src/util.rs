@@ -7,11 +7,17 @@ use base64::{
 };
 use sha2::{Digest, Sha256};
 
+/// 宿主 `clock.now` 返回 Unix epoch 毫秒。
 pub fn now() -> Result<i64> {
     sdk::host("clock.now", Value::Null)?
         .as_i64()
         .filter(|value| *value > 0)
         .ok_or_else(|| Error::new("主程序没有提供有效时间"))
+}
+
+/// Unix epoch 秒（用于 JWT `exp`、OIDC `expires_in` 等秒级时间）。
+pub fn now_sec() -> Result<i64> {
+    Ok(now()?.div_euclid(1000))
 }
 
 pub fn random(length: usize) -> Result<Vec<u8>> {
@@ -171,8 +177,8 @@ mod tests {
     fn byte_caps_respect_char_boundaries() {
         let text = "汉字汉字汉字";
         let capped = cap_bytes(text, 7, "…");
-        assert!(capped.ends_with('…'));
-        assert_eq!(capped.trim_end_matches('…').len(), 6);
+        assert_eq!(capped, "汉…");
+        assert!(capped.len() <= 7);
         let middle = cap_middle(&"a".repeat(3000), 1000, "[mid]");
         assert!(middle.contains("[mid]"));
         assert!(middle.len() <= 1000);
