@@ -1,0 +1,37 @@
+Amazon Quick provider package notices
+======================================
+
+Icon notice
+-----------
+Icon source: original geometric artwork created for this package
+(providers/aws-quick/assets/aws-quick.svg). It does not reproduce the
+Amazon Quick brand avatar. "Amazon Quick", "AWS" and related marks are
+trademarks of Amazon.com, Inc. or its affiliates; this package is
+maintained by an independent third party and is not endorsed by Amazon.
+
+Protocol references
+-------------------
+The upstream protocol (sign-in URL, OIDC dynamic client registration,
+loopback callback hops, WebSocket URL parameters, AWS event-stream
+framing, user_message payload fields, event types, usage-limit pseudo
+responses and quota endpoints) was derived by reading the following
+open-source implementation. No source files from that project are copied
+into this package; the Rust implementation here is an independent port
+written for the Agent2API WASM SDK.
+
+1. httpdone/magpie-aws-quick (main at 2026-12-23), files index.mjs,
+   lib/oauth.mjs, lib/quickws.mjs, lib/handler.mjs, lib/translate.mjs,
+   lib/tools.mjs, lib/usage.mjs and PROTOCOL.md. The repository is
+   licensed under the MIT License.
+   https://github.com/httpdone/magpie-aws-quick
+2. ProvidersPlugin/Agent2Providers (AGPL-3.0), revision
+   06f39dd8b81ffddc7bb4892c68c6e7eda00cdd4e, wasm/kiro, used only to
+   confirm the host-facing managed login contract (loopback leases,
+   step publishing, one-shot input) for the agent2api-wasm-sdk. This
+   package is distributed under AGPL-3.0-only, the same license as that
+   repository.
+   https://github.com/ProvidersPlugin/Agent2Providers
+
+License
+-------
+This package is licensed under AGPL-3.0-only; see licenses/AGPL-3.0.txt.
