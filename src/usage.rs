@@ -100,7 +100,7 @@ pub fn report(payload: &Value) -> Value {
         let unit = row["unitType"].as_str().unwrap_or("");
         let remaining = hours(mins_available);
         let provisioned = hours(mins_provisioned);
-        let used = (provisioned - remaining).max(0.0);
+        let used = ((provisioned - remaining) * 100.0).round().max(0.0) / 100.0;
         let title = label(unit);
         windows.push(json!({
             "name": title,

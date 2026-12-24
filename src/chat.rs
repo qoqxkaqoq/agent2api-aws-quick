@@ -1,16 +1,16 @@
 //! 对话转发：建立 Quick 双向 WebSocket，发送 user_message，把 AWS event-stream 事件翻译成
 //! OpenAI chat.completion.chunk。首个有效增量前缓冲；Quick 自身的工具活动以推理行呈现。
 
-use agent2api_wasm_sdk::{
-    self as sdk, json, tool_bridge::ToolBridge, websocket::WebSocket, Error, Result, Value,
-};
+use agent2api_wasm_sdk::{self as sdk, json, websocket::WebSocket, Error, Result, Value};
 use base64::Engine as _;
 
 use crate::{
     account::{self, Current},
     endpoints, errors,
     eventstream::{self, Frame},
-    prompt, util,
+    prompt,
+    tools::ToolBridge,
+    util,
 };
 
 /// 单回合上限；Quick 一轮输出约 64k token / 10 分钟，留出余量。
@@ -522,17 +522,20 @@ fn run(body: &Value, wire_model: Option<String>) -> Result<Value> {
         .filter_map(|tool| tool["function"]["name"].as_str().map(str::to_string))
         .collect();
     let system = prompt::system_text(&request.messages);
-    let instruction = bridge.active().then(|| bridge.instruction());
-    if instruction
-        .as_ref()
-        .is_some_and(|text| text.len() > prompt::TOOL_INSTRUCTION_LIMIT)
-    {
-        return Err(errors::unsupported(
-            "工具定义总大小超出 Amazon Quick 单帧上限，请减少工具数量或精简参数描述",
-        ));
-    }
-    let (text, _) = prompt::render(&request.messages, instruction.as_deref());
-    let custom_prompt = prompt::custom_prompt(&system, &text);
+    // 工具格式约定必须走 custom_prompt 指令通道（上游实测放 user 正文会被模型当成注入拒绝），
+    // 正文 text 只渲染对话本身。
+    let (text, _) = prompt::render(&request.messages, None);
+    let custom_prompt = if bridge.active() {
+        let instruction = bridge.instruction();
+        if instruction.len() > prompt::TOOL_INSTRUCTION_LIMIT {
+            return Err(errors::unsupported(
+                "工具定义总大小超出 Amazon Quick 单帧上限，请减少工具数量或精简参数描述",
+            ));
+        }
+        prompt::tool_custom_prompt(&instruction, &system, &text)
+    } else {
+        prompt::custom_prompt(&system, &text)
+    };
     let mut payload = prompt::payload(&request, &text, &custom_prompt, bridge.active());
     let thread_id = util::uuid()?;
     payload["thread_id"] = json!(thread_id);

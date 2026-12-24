@@ -12,6 +12,7 @@ mod eventstream;
 mod login;
 mod oauth;
 mod prompt;
+mod tools;
 mod usage;
 mod util;
 

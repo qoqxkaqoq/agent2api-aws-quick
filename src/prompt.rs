@@ -285,6 +285,22 @@ pub fn custom_prompt(system: &str, text: &str) -> String {
     util::cap_bytes(system, room, TRUNCATED)
 }
 
+/// 组装带工具桥接指令的 custom_prompt：工具规则在前优先保留，用户 system 指令接在后，
+/// 总预算随正文占用收缩，保证 text + custom_prompt 不超出单帧上限。
+pub fn tool_custom_prompt(instruction: &str, system: &str, text: &str) -> String {
+    let room = FRAME_LIMIT.saturating_sub(text.len() + 1024);
+    let mut out = util::cap_bytes(instruction, room, TRUNCATED);
+    if !system.trim().is_empty() && out.len() < room {
+        let tail = format!(
+            "\n\nUser's personal preferences and instructions:\n{}",
+            system.trim()
+        );
+        let tail_room = room - out.len();
+        out.push_str(&util::cap_bytes(&tail, tail_room, TRUNCATED));
+    }
+    out
+}
+
 /// 组装 user_message 载荷（不含 thread_id / message_id）。
 pub fn payload(request: &Request, text: &str, custom_prompt: &str, tools_active: bool) -> Value {
     let mut payload = json!({
