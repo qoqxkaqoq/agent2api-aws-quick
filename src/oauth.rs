@@ -11,7 +11,7 @@ use crate::{
 
 const HTTP_TIMEOUT_MS: u64 = 30_000;
 const RESPONSE_LIMIT: usize = 1024 * 1024;
-/// AWS OIDC 公共客户端只接受回环地址；宿主校验的是带尾斜杠的回调地址。
+/// AWS OIDC 公共客户端名称；redirect_uri 必须是空路径回环地址（不带尾斜杠）。
 pub const CLIENT_NAME: &str = "AmazonQuick-Desktop";
 
 /// 一次成功登录得到的非令牌材料，用于组装账号凭据。

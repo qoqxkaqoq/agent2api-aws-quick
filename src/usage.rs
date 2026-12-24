@@ -1,6 +1,6 @@
 //! 账号额度：Quick 以 entitlement 单位（分钟）计量，通过租户数据面的 qbs-event 查询。
 //! 与 magpie 的 lib/usage.mjs 一致：POST {tenant}/integration/quick-work/qbs-event，
-//! 返回包在 `eventResponse.getAvailableEntitlementUnitsResponse` 下，Authorization 用 id_token。
+//! 返回包在 `eventResponse.getAvailableEntitlementUnitsResponse` 下，Authorization 用 `session.bearer()`。
 
 use agent2api_wasm_sdk::{json, Result, Value};
 

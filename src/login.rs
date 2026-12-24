@@ -221,6 +221,12 @@ impl Lease {
     }
 }
 
+/// AWS OIDC 公共客户端只接受空路径（无尾斜杠）的回环 redirect_uri；
+/// 注册 redirectUris、authorize 的 redirect_uri 与换码的 redirectUri 必须完全一致。
+fn loopback_redirect_uri(port: u16) -> String {
+    format!("http://127.0.0.1:{port}")
+}
+
 fn publish(
     context: &managed::Context,
     title: &str,
@@ -264,6 +270,10 @@ fn parse_callback(input: &Value, lease: &Lease) -> Result<Url> {
         })
         .ok_or_else(invalid)?;
     let url = Url::parse(raw).map_err(|_| invalid())?;
+    let expected_path = Url::parse(&lease.url)
+        .map_err(|_| invalid())?
+        .path()
+        .to_string();
     let port = url.port().unwrap_or(80);
     if url.scheme() != "http"
         || url.host_str() != Some("127.0.0.1")
@@ -271,7 +281,7 @@ fn parse_callback(input: &Value, lease: &Lease) -> Result<Url> {
         || !url.username().is_empty()
         || url.password().is_some()
         || url.fragment().is_some()
-        || raw.split('?').next() != Some(lease.url.as_str())
+        || url.path() != expected_path
     {
         return Err(invalid());
     }
@@ -439,10 +449,8 @@ fn discovery(context: &managed::Context, snapshot: &Snapshot, input: &Value) -> 
     reserved["attempt"] = json!(attempt);
     save(snapshot, reserved, context)?;
     let result = (|| {
-        let redirect_uris = vec![
-            format!("http://127.0.0.1:{}/", lease.port),
-            format!("http://127.0.0.1:{}", lease.port),
-        ];
+        let redirect_uri = loopback_redirect_uri(lease.port);
+        let redirect_uris = vec![redirect_uri.clone()];
         let (client_id, client_secret) =
             oauth::register_client(&region, &issuer_url, &redirect_uris)?;
         let next = Lease::open(profile, context)?;
@@ -452,7 +460,6 @@ fn discovery(context: &managed::Context, snapshot: &Snapshot, input: &Value) -> 
                     .with_code("aws_quick_login_invalid"),
             );
         }
-        let redirect_uri = next.url.clone();
         let authorize = oauth::authorize_url(
             &region,
             &client_id,
@@ -508,7 +515,7 @@ fn code(context: &managed::Context, snapshot: &Snapshot, input: &Value) -> Resul
     let code = get(&pairs, &["code"]).ok_or_else(invalid)?;
     let value = &snapshot.value;
     let region = value["region"].as_str().unwrap_or("us-east-1");
-    let redirect_uri = lease.url.clone();
+    let redirect_uri = loopback_redirect_uri(lease.port);
     let exchange = oauth::exchange(
         region,
         value["client_id"].as_str().unwrap_or(""),
@@ -673,6 +680,32 @@ mod tests {
         )
         .unwrap();
         assert!(query(&dup).is_err());
+    }
+
+    #[test]
+    fn loopback_redirect_uri_is_empty_path_and_parse_callback_normalizes_slash() {
+        let uri = loopback_redirect_uri(43641);
+        assert_eq!(uri, "http://127.0.0.1:43641");
+        let parsed = Url::parse(&uri).unwrap();
+        assert_eq!(parsed.path(), "/");
+        assert!(!uri.ends_with('/'));
+
+        let root = lease("/");
+        assert!(parse_callback(
+            &json!({ "url": "http://127.0.0.1:43641?code=c&state=s" }),
+            &root
+        )
+        .is_ok());
+        assert!(parse_callback(
+            &json!({ "url": "http://127.0.0.1:43641/?code=c&state=s" }),
+            &root
+        )
+        .is_ok());
+        assert!(parse_callback(
+            &json!({ "url": "http://127.0.0.1:43641/callback?code=c&state=s" }),
+            &root
+        )
+        .is_err());
     }
 
     #[test]
