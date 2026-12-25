@@ -14,7 +14,15 @@ use crate::{account, credentials::LOGIN_TTL_MS, endpoints, errors, oauth, util};
 
 const KEY: &str = "aws-quick.oauth";
 const SCHEMA: u32 = 1;
-const INSTRUCTIONS: &str = "先在打开的 Amazon 页面完成登录；登录后回到面板，点击第二步的 AWS 授权链接即可添加账号。远程访问面板时，请按提示粘贴浏览器地址栏里的完整回调地址。";
+const INSTRUCTIONS: &str = "本登录分两步：① 在打开的 Amazon 页面完成登录并回到面板；② 回到面板后，点击第二步出现的 AWS 授权链接完成授权（若浏览器未自动弹出第二步页面，请手动点击上方 AWS 授权链接，不要在按钮转圈处干等）。";
+const HINT_DISCOVERY: &str =
+    "第 1/2 步：请在打开的 Amazon 页面完成登录，登录后浏览器会显示回执页并自动返回面板；随后还需完成第 2 步 AWS 授权。";
+const HINT_CODE: &str = "第 1/2 步已完成！还需最后一步（第 2/2 步）：请点击上方「第 2 步（最后一步）：AWS 授权」卡片里的授权链接（或重新打开按钮）完成 AWS 授权，若浏览器未自动弹出请手动点链接打开。";
+
+fn pending_hint(hint: &str) -> Value {
+    // 宿主按 proto::LoginPoll 反序列化，Pending 的提示字段名是 hint（SDK 的 login::pending 用 interaction 字段，不会写入 hint）。
+    json!({ "state": "pending", "hint": hint })
+}
 
 pub fn methods() -> Value {
     json!({ "methods": [
@@ -379,8 +387,8 @@ pub fn start(params: &Value) -> Result<Value> {
         );
         let interaction = publish(
             &context,
-            "Amazon Quick 登录",
-            "在打开的 Amazon 页面完成登录。登录成功后浏览器会显示回调回执页，请回到面板继续第二步授权。",
+            "第 1 步（共 2 步）：Amazon Quick 登录",
+            "请在打开的 Amazon 页面完成登录。登录成功后浏览器会显示回执页，随后请回到面板继续第 2 步 AWS 授权（共两步，还需一步）。",
             &url,
             &lease,
         )?;
@@ -468,8 +476,8 @@ fn discovery(context: &managed::Context, snapshot: &Snapshot, input: &Value) -> 
         )?;
         let interaction = publish(
             context,
-            "Amazon Quick · AWS 授权",
-            "租户已识别，客户端已注册。点击打开 AWS 授权页完成第二步；若浏览器在其他设备，请粘贴登录后地址栏里的完整回调地址。",
+            "第 2 步（最后一步）：AWS 授权",
+            "第 1 步已完成，客户端已注册。请点击下方授权链接打开 AWS 授权页并确认允许（若浏览器未自动弹出第二步页面，请手动点击此链接）。",
             &authorize,
             &next,
         )?;
@@ -489,7 +497,7 @@ fn discovery(context: &managed::Context, snapshot: &Snapshot, input: &Value) -> 
             }),
             context,
         )?;
-        Ok(sdk::login::pending(None))
+        Ok(pending_hint(HINT_CODE))
     })();
     match result {
         Ok(value) => Ok(value),
@@ -575,8 +583,13 @@ pub fn callback(params: &Value) -> Result<Value> {
 
 pub fn poll(params: &Value) -> Result<Value> {
     let context = context(params)?;
-    current(&context)?;
-    Ok(sdk::login::pending(None))
+    let snapshot = current(&context)?;
+    let hint = if snapshot.value["phase"].as_str() == Some("code") {
+        HINT_CODE
+    } else {
+        HINT_DISCOVERY
+    };
+    Ok(pending_hint(hint))
 }
 
 pub fn cancel(params: &Value) -> Result<Value> {
@@ -615,6 +628,22 @@ mod tests {
             id: "lease_0123456789abcdef".into(),
             url: format!("http://127.0.0.1:43641{path}"),
             port: 43641,
+        }
+    }
+
+    #[test]
+    fn pending_hint_matches_host_login_poll_contract() {
+        let value = pending_hint(HINT_CODE);
+        assert_eq!(value["state"], "pending");
+        assert_eq!(value["hint"], HINT_CODE);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let parsed: agent2api_provider_protocol::LoginPoll =
+                serde_json::from_value(value).unwrap();
+            assert!(matches!(
+                parsed,
+                agent2api_provider_protocol::LoginPoll::Pending { hint: Some(ref h) } if h == HINT_CODE
+            ));
         }
     }
 
