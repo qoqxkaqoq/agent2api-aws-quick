@@ -1,4 +1,4 @@
-//! Amazon Quick（社区版）Agent2API WASM 提供商插件，由 magpie-aws-quick 移植。
+//! Amazon Quick Agent2API WASM 提供商插件，由 magpie-aws-quick 移植。
 //! 无 WASI；仅访问 wasm.json 声明的 quick.aws.com、oidc.<region>.amazonaws.com 与
 //! *.dp.appintegrations.<region>.prod.plato.ai.aws.dev，凭据只存在于账号 secret。
 
@@ -23,7 +23,7 @@ sdk::export_provider!(handle);
 fn metadata() -> Value {
     use sdk::error_rules::{attach, class, rule};
     let meta = json!({
-        "id": endpoints::PROVIDER, "label": "Amazon Quick（社区版）", "order": 32,
+        "id": endpoints::PROVIDER, "label": "Amazon Quick", "order": 32,
         "capabilities": {
             "chat": true, "stateful": false, "refresh": true, "model_refresh": false,
             "usage": true, "checkin": false, "claims": false, "web_login": true,
@@ -141,6 +141,7 @@ mod tests {
     fn metadata_matches_pack_identity() {
         let meta = metadata();
         assert_eq!(meta["id"], endpoints::PROVIDER);
+        assert_eq!(meta["label"], "Amazon Quick");
         assert_eq!(meta["login_methods"].as_array().unwrap().len(), 2);
         for method in meta["login_methods"].as_array().unwrap() {
             assert!(matches!(

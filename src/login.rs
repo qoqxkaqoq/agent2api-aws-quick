@@ -180,7 +180,7 @@ impl Lease {
         if !nonce_like(&lease.id)
             || lease.url.len() > 256
             || parsed.scheme() != "http"
-            || parsed.host_str() != Some("127.0.0.1")
+            || !matches!(parsed.host_str(), Some("127.0.0.1" | "localhost"))
             || port < 1024
             || parsed.query().is_some()
             || value.expires_at <= util::now()?
@@ -206,7 +206,7 @@ impl Lease {
         };
         let parsed = Url::parse(&lease.url).map_err(|_| invalid())?;
         if parsed.scheme() != "http"
-            || parsed.host_str() != Some("127.0.0.1")
+            || !matches!(parsed.host_str(), Some("127.0.0.1" | "localhost"))
             || parsed.path() != profile_path
             || parsed.query().is_some()
             || lease.url.split('?').next() != Some(lease.url.as_str())
@@ -270,13 +270,12 @@ fn parse_callback(input: &Value, lease: &Lease) -> Result<Url> {
         })
         .ok_or_else(invalid)?;
     let url = Url::parse(raw).map_err(|_| invalid())?;
-    let expected_path = Url::parse(&lease.url)
-        .map_err(|_| invalid())?
-        .path()
-        .to_string();
+    let lease_parsed = Url::parse(&lease.url).map_err(|_| invalid())?;
+    let expected_host = lease_parsed.host_str().unwrap_or("").to_string();
+    let expected_path = lease_parsed.path().to_string();
     let port = url.port().unwrap_or(80);
     if url.scheme() != "http"
-        || url.host_str() != Some("127.0.0.1")
+        || url.host_str() != Some(expected_host.as_str())
         || port != lease.port
         || !url.username().is_empty()
         || url.password().is_some()
@@ -640,6 +639,33 @@ mod tests {
         }
         assert_eq!(profiles[0]["state_param"], "nonce");
         assert_eq!(profiles[0]["code_param"], "issuerUrl");
+        // Amazon /sn 第一跳固定回跳 http://localhost:<port>/callback（非 127.0.0.1），
+        // 宿主会校验 HTTP Host 头与租约 host 一致，故发现档必须用 localhost（双栈监听）；
+        // 第二跳 AWS OIDC 按我们声明的 redirect_uri 回跳 127.0.0.1，OIDC 档保持 127.0.0.1。
+        assert_eq!(profiles[0]["host"], "localhost");
+        for prof in &profiles[1..] {
+            assert_eq!(prof["host"], "127.0.0.1");
+        }
+    }
+
+    #[test]
+    fn localhost_lease_host_must_match_callback_host_exactly() {
+        let local_lease = Lease {
+            id: "lease_0123456789abcdef".into(),
+            url: "http://localhost:43641/callback".into(),
+            port: 43641,
+        };
+        // Real browser callback shape captured from Chrome: includes account/idcInstanceId and localhost host.
+        let ok = parse_callback(
+            &json!({ "url": "http://localhost:43641/callback?nonce=abc&account=123&issuerUrl=https%3A%2F%2Foidc.us-east-1.amazonaws.com&tenantUrl=https%3A%2F%2Fcell001.dp.appintegrations.us-east-1.prod.plato.ai.aws.dev&idcInstanceId=inst&idcRegion=us-east-1" }),
+            &local_lease,
+        );
+        assert!(ok.is_ok());
+        assert!(parse_callback(
+            &json!({ "url": "http://127.0.0.1:43641/callback?nonce=abc" }),
+            &local_lease
+        )
+        .is_err());
     }
 
     #[test]

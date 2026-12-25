@@ -27,7 +27,7 @@
       {
         "id": "aws-quick.discovery.v1",
         "method": 0,
-        "host": "127.0.0.1",
+        "host": "localhost",
         "path": "/callback",
         "ports": [
           43641,
