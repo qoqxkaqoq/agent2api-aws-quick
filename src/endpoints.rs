@@ -36,48 +36,15 @@ const OIDC_REGIONS: [&[&str]; 4] = [
     &["ap-northeast-2", "ca-central-1", "sa-east-1"],
 ];
 
-/// 全部 AWS 商业区 OIDC 端点（token / client/register 走这里，刷新不受 16 个授权来源限制）。
-pub const OIDC_REGIONS_ALL: &[&str] = &[
-    "us-east-1",
-    "eu-central-1",
-    "af-south-1",
-    "ap-east-1",
-    "ap-east-2",
-    "ap-northeast-1",
-    "ap-northeast-2",
-    "ap-northeast-3",
-    "ap-south-1",
-    "ap-south-2",
-    "ap-southeast-1",
-    "ap-southeast-2",
-    "ap-southeast-3",
-    "ap-southeast-4",
-    "ap-southeast-5",
-    "ap-southeast-6",
-    "ap-southeast-7",
-    "ca-central-1",
-    "ca-west-1",
-    "eu-central-2",
-    "eu-north-1",
-    "eu-south-1",
-    "eu-south-2",
-    "eu-west-1",
-    "eu-west-2",
-    "eu-west-3",
-    "il-central-1",
-    "me-central-1",
-    "me-south-1",
-    "mx-central-1",
-    "sa-east-1",
-    "us-east-2",
-    "us-west-1",
-    "us-west-2",
-];
+/// 已声明支持的区域判断：与 wasm.json `origins`（≤32 条）和托管登录档一致。
+/// 宿主非 Kiro 插件 `origins` 上限 32 条，OIDC 精确来源与数据面单级通配各需 1 条/区域，
+/// 因此只声明这 15 个区域（1 个 quick.aws.com + 15 个 OIDC + 15 个数据面通配 = 31 条）。
+pub fn supported_region(region: &str) -> bool {
+    OIDC_REGIONS.iter().any(|group| group.contains(&region))
+}
 
 pub fn oidc_origin(region: &str) -> Option<String> {
-    OIDC_REGIONS_ALL
-        .contains(&region)
-        .then(|| format!("https://oidc.{region}.amazonaws.com"))
+    supported_region(region).then(|| format!("https://oidc.{region}.amazonaws.com"))
 }
 
 /// 第二跳（授权码回调）的托管登录档位：区域必须在声明的授权来源内。
@@ -108,9 +75,8 @@ pub fn data_plane_host(host: &str) -> bool {
     {
         return false;
     }
-    OIDC_REGIONS_ALL
-        .iter()
-        .any(|region| rest == format!("{region}.prod.plato.ai.aws.dev"))
+    rest.strip_suffix(".prod.plato.ai.aws.dev")
+        .is_some_and(supported_region)
 }
 
 pub fn models() -> Value {
@@ -176,6 +142,10 @@ mod tests {
             "qbs-x.dp.appintegrations.us-east-1.prod.plato.ai.aws.dev"
         ));
         assert!(!data_plane_host(
+            "qbs-x.dp.appintegrations.eu-west-3.prod.plato.ai.aws.dev"
+        ));
+        assert!(oidc_origin("eu-west-3").is_none());
+        assert!(!data_plane_host(
             "cell001.dp.appintegrations.us-east-1.beta.plato.ai.aws.dev"
         ));
         assert!(!data_plane_host("evil.example.com"));
@@ -189,6 +159,60 @@ mod tests {
         assert_eq!(code_profile("us-east-1"), Some("aws-quick.oidc-a.v1"));
         assert_eq!(code_profile("sa-east-1"), Some("aws-quick.oidc-d.v1"));
         assert_eq!(code_profile("af-south-1"), None);
-        assert!(oidc_origin("af-south-1").is_some());
+        assert!(oidc_origin("af-south-1").is_none());
+    }
+
+    #[test]
+    fn wasm_json_origins_and_profiles_match_declared_regions() {
+        let wasm: serde_json::Value = serde_json::from_str(include_str!("../wasm.json")).unwrap();
+        let origins: Vec<&str> = wasm["origins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert!(origins.len() <= 32, "non-Kiro origins limit is 32");
+        let expected_total = 1 + OIDC_REGIONS.iter().map(|g| g.len() * 2).sum::<usize>();
+        assert_eq!(origins.len(), expected_total);
+        let mut expected = vec!["https://quick.aws.com".to_string()];
+        let mut profile_regions = Vec::new();
+        for (idx, group) in OIDC_REGIONS.iter().enumerate() {
+            for region in group.iter() {
+                assert!(supported_region(region));
+                expected.push(oidc_origin(region).unwrap());
+                expected.push(format!(
+                    "https://*.dp.appintegrations.{region}.prod.plato.ai.aws.dev"
+                ));
+                profile_regions.push(*region);
+            }
+            // Each profile in wasm.json must declare exactly this group's origins.
+            let profile_id = OIDC_PROFILES[idx];
+            let profiles = wasm["managed_login"]["custom_loopback_profiles"]
+                .as_array()
+                .unwrap();
+            let prof = profiles
+                .iter()
+                .find(|p| p["id"].as_str() == Some(profile_id))
+                .unwrap();
+            let declared: Vec<&str> = prof["authorization_origins"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap())
+                .collect();
+            assert_eq!(declared.len(), group.len());
+            for region in group.iter() {
+                let want = format!("https://oidc.{region}.amazonaws.com");
+                assert!(declared.contains(&want.as_str()));
+            }
+        }
+        assert_eq!(profile_regions.len(), 15);
+        for want in &expected {
+            assert!(origins.contains(&want.as_str()), "missing origin {want}");
+        }
+        let auth_origins = wasm["managed_login"]["authorization_origins"]
+            .as_array()
+            .unwrap();
+        assert_eq!(auth_origins.len(), 16);
     }
 }

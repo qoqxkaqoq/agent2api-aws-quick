@@ -312,6 +312,13 @@ function validateWasmManifest(wasm, label = 'wasm.json') {
   if (!isPlainObject(wasm)) fail(`${label} 必须是 JSON 对象`)
   if (wasm.abi !== 1) fail(`${label} 的 abi 必须为 1（实际：${JSON.stringify(wasm.abi)}）`)
   if (!Array.isArray(wasm.origins)) fail(`${label} 的 origins 必须是数组`)
+  // 宿主 manifest.rs：非 Kiro 插件 origins 上限 32（Kiro 为 42）
+  if (wasm.origins.length > 32) {
+    fail(`${label} 的 origins 数量 ${wasm.origins.length} 超过非 Kiro 插件上限 32`)
+  }
+  if (new Set(wasm.origins).size !== wasm.origins.length) {
+    fail(`${label} 的 origins 不能包含重复条目`)
+  }
   for (let index = 0; index < wasm.origins.length; index += 1) {
     validateOrigin(wasm.origins[index], `${label} 的 origins[${index}]`)
   }

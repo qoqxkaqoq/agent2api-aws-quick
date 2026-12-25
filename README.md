@@ -38,11 +38,15 @@
 
 也可以用「导入会话 JSON」粘贴 magpie-aws-quick 导出的会话（`access_token` / `refresh_token` / `id_token`）。
 
-## 登录区域支持
+## 登录与区域支持
 
-网页登录第二跳（OIDC 授权码回调）按 AWS 目录区域选择回调配置，受宿主授权来源上限约束，当前覆盖 15 个区域：
+宿主对非 Kiro 插件有两条硬限制（见 `manifest.rs` / `managed_policy.rs`）：网络来源 `origins` 最多 **32 条**，托管登录 `authorization_origins` 最多 **16 条**。由于 `oidc.<region>.amazonaws.com` 无法使用通配（共享后缀且多级子域），插件按「15 个区域」预算声明：`1` 个 `quick.aws.com` + `15` 个 OIDC 精确来源 + `15` 个对应数据面单级通配，共 **31 条 `origins`**。
+
+当前支持以下 15 个区域（网页登录、OIDC 刷新、数据面对话与额度查询一致）：
+
 us-east-1、us-east-2、us-west-1、us-west-2、ca-central-1、sa-east-1、eu-central-1、eu-west-1、eu-west-2、eu-north-1、eu-south-1、ap-southeast-1、ap-southeast-2、ap-northeast-1、ap-northeast-2。
-其他区域（如 eu-south-2、eu-west-3、ap-south-1）在网页登录时会提示“暂不支持网页登录”，可改用「导入会话 JSON」导入该区域的会话（令牌刷新与对话不受上述 15 个区域限制）。
+
+上述 15 个区域之外的目录地区（如 `eu-west-3`、`ap-south-1`）未声明在 `origins` 中，网页登录会提示「不在插件声明支持的 15 个区域内」；受宿主 32 条网络来源上限约束，导入这些区域的会话也无法发起刷新或数据面请求。
 
 ## 开发
 

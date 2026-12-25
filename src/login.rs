@@ -433,7 +433,7 @@ fn discovery(context: &managed::Context, snapshot: &Snapshot, input: &Value) -> 
     let profile = endpoints::code_profile(&region).ok_or_else(|| {
         Error::http(
             400,
-            format!("当前 AWS 目录地区 {region} 暂不支持网页登录，请改用会话 JSON 导入"),
+            format!("当前 AWS 目录地区 {region} 不在插件声明支持的 15 个区域内，无法登录"),
         )
         .with_code("unsupported_region")
     })?;
