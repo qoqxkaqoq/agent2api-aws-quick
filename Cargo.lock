@@ -15,7 +15,7 @@ dependencies = [
 
 [[package]]
 name = "agent2api-wasm-aws-quick"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "agent2api-provider-protocol",
  "agent2api-wasm-sdk",

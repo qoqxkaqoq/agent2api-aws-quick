@@ -21,7 +21,9 @@
 
 ### 方式一：GitHub 直装
 在 Agent2API **插件 → 从 GitHub 安装** 中填入本仓库地址，选择 Release 中的
-`agent2api-wasm-aws-quick-<version>-wasm32-unknown-unknown.zip`。私有仓库需要在 Agent2API 中配置可读取该仓库的 GitHub Token。
+`agent2api-wasm-aws-quick-<version>-wasm32-unknown-unknown.zip` 即可，公开仓库无需配置 Token。
+
+> 若你使用的是私有 fork，才需要在 Agent2API 中配置可读取该仓库的 GitHub Token。
 
 ### 方式二：本地 ZIP 导入
 从 [Releases](../../releases) 或 Actions 产物下载 ZIP 与 `.sha256`，在 **插件 → 导入** 中选择 ZIP 安装。
@@ -32,8 +34,10 @@
 ## 使用
 
 1. 安装后在 **账号 → Amazon Quick** 选择「网页登录」。
-2. 在打开的 Amazon 页面登录；页面会跳到本机回执页。
-3. 回到 Agent2API 面板，点击第二步显示的 **AWS 授权链接** 完成授权。
+2. 登录流程共需先后打开**两个不同网页**；两个步骤共用 5 分钟期限，超时需重新发起：
+   1. **第 1 个网页**：Amazon 登录页，用你的账号登录；完成后页面会跳到本机回执页。
+   2. **第 2 个网页**：AWS 授权页，确认授权完成绑定。
+3. 回到 Agent2API 面板后，若浏览器未自动弹出**第 2 个网页**，请手动点击第二步显示的 **AWS 授权链接**完成授权。
 4. 在客户端里把 `model` 设为 `aws-quick/smart` 等即可。
 
 也可以用「导入会话 JSON」粘贴 magpie-aws-quick 导出的会话（`access_token` / `refresh_token` / `id_token`）。
@@ -62,6 +66,16 @@ node scripts/verify.mjs dist/*.zip     # 校验包结构、清单与哈希
 CI 在 `main` 和 `v*` 标签上执行同样的检查；打 `v<version>` 标签会自动创建 Release 并上传 ZIP 与 `.sha256`。
 
 发布前请确保 `pack.json` 与 `Cargo.toml` 的版本一致，并通过 `node scripts/verify.mjs`。
+
+### 官方自动收录条件
+
+插件被 [Agent2API 插件目录](https://agent2api.dev/docs?section=plugins&page=plugin-publish)自动收录，需要同时满足三个关键条件：
+
+1. 仓库为 **Public** 且未归档；
+2. 仓库设置了 Topic **`agent2api-plugin`**；
+3. 发布了非 Draft / 非 Prerelease 的**正式 Release**，并上传文件名匹配的 `agent2api-wasm-aws-quick-<version>-wasm32-unknown-unknown.zip`。
+
+满足以上条件才具备自动收录的基本条件；发布时请同时上传 ZIP 与 `.sha256`。详见 [插件发布文档](https://agent2api.dev/docs?section=plugins&page=plugin-publish)。
 
 ## 许可
 

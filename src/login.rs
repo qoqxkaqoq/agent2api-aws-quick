@@ -14,10 +14,10 @@ use crate::{account, credentials::LOGIN_TTL_MS, endpoints, errors, oauth, util};
 
 const KEY: &str = "aws-quick.oauth";
 const SCHEMA: u32 = 1;
-const INSTRUCTIONS: &str = "本登录分两步：① 在打开的 Amazon 页面完成登录并回到面板；② 回到面板后，点击第二步出现的 AWS 授权链接完成授权（若浏览器未自动弹出第二步页面，请手动点击上方 AWS 授权链接，不要在按钮转圈处干等）。";
+const INSTRUCTIONS: &str = "本登录共需先后打开两个不同的网页，不是重复打开同一页面：第 1 步打开【第 1 个网页】Amazon 登录页，登录后自动回到面板；第 2 步打开【第 2 个网页】AWS 授权页，在第 1 步完成后出现，需点击其授权链接打开并确认允许。两步共用 5 分钟期限，超时需重新发起登录。";
 const HINT_DISCOVERY: &str =
-    "第 1/2 步：请在打开的 Amazon 页面完成登录，登录后浏览器会显示回执页并自动返回面板；随后还需完成第 2 步 AWS 授权。";
-const HINT_CODE: &str = "第 1/2 步已完成！还需最后一步（第 2/2 步）：请点击上方「第 2 步（最后一步）：AWS 授权」卡片里的授权链接（或重新打开按钮）完成 AWS 授权，若浏览器未自动弹出请手动点链接打开。";
+    "第 1/2 步：请在打开的 Amazon 页面完成登录，登录后浏览器会显示回执页并自动返回面板；完成当前页后还需打开【第 2 个网页】完成 AWS 授权。";
+const HINT_CODE: &str = "第 2/2 步（最后一步）：现在打开【第 2 个网页】（最后一个）完成 AWS 授权——请点击上方「第 2 步（最后一步）：AWS 授权」卡片里的授权链接。若浏览器未自动弹出，请手动点击该链接，不要在按钮处干等。两步共用 5 分钟期限，超时请重新发起登录。";
 
 fn pending_hint(hint: &str) -> Value {
     // 宿主按 proto::LoginPoll 反序列化，Pending 的提示字段名是 hint（SDK 的 login::pending 用 interaction 字段，不会写入 hint）。
@@ -387,8 +387,8 @@ pub fn start(params: &Value) -> Result<Value> {
         );
         let interaction = publish(
             &context,
-            "第 1 步（共 2 步）：Amazon Quick 登录",
-            "请在打开的 Amazon 页面完成登录。登录成功后浏览器会显示回执页，随后请回到面板继续第 2 步 AWS 授权（共两步，还需一步）。",
+            "第 1 步（共 2 步）：Amazon 登录（【第 1 个网页】）",
+            "请在打开的 Amazon 页面完成登录（这是【第 1 个网页】）。登录成功后浏览器会显示回执页并回到面板，随后还需打开【第 2 个网页】完成 AWS 授权。两步共用 5 分钟期限，超时需重新发起登录。",
             &url,
             &lease,
         )?;
@@ -476,8 +476,8 @@ fn discovery(context: &managed::Context, snapshot: &Snapshot, input: &Value) -> 
         )?;
         let interaction = publish(
             context,
-            "第 2 步（最后一步）：AWS 授权",
-            "第 1 步已完成，客户端已注册。请点击下方授权链接打开 AWS 授权页并确认允许（若浏览器未自动弹出第二步页面，请手动点击此链接）。",
+            "第 2 步（最后一步）：AWS 授权（【第 2 个网页】）",
+            "第 1 步已完成，现在请打开【第 2 个网页】（最后一个）：点击下方授权链接打开 AWS 授权页并确认允许。若浏览器未自动弹出，请手动点击此授权链接，不要只等按钮；两步共用 5 分钟期限，超时需重新发起登录。",
             &authorize,
             &next,
         )?;
@@ -645,6 +645,63 @@ mod tests {
                 agent2api_provider_protocol::LoginPoll::Pending { hint: Some(ref h) } if h == HINT_CODE
             ));
         }
+    }
+
+    #[test]
+    fn instructions_state_two_distinct_pages_and_shared_deadline() {
+        // 用户反馈：必须明确“共需先后打开两个不同网页”，并说明两步共用 5 分钟期限。
+        assert!(INSTRUCTIONS.contains("两个不同的网页"));
+        assert!(INSTRUCTIONS.contains("不是重复打开同一页面"));
+        assert!(INSTRUCTIONS.contains("Amazon 登录页"));
+        assert!(INSTRUCTIONS.contains("AWS 授权页"));
+        assert!(INSTRUCTIONS.contains("5 分钟"));
+        assert!(INSTRUCTIONS.contains("重新发起"));
+        assert!(INSTRUCTIONS.contains("第 1 步"));
+        assert!(INSTRUCTIONS.contains("第 2 步"));
+        // 宿主为纯文本渲染（web_shim.rs 用 escapeHtml + white-space:pre-wrap，
+        // plugin-login-managed.tsx 用 whitespace-pre-wrap 文本节点），Markdown 星号与 HTML 都不会生效，
+        // 因此关键短语用【】包裹做可见强调。
+        assert!(INSTRUCTIONS.contains("【第 1 个网页】"));
+        assert!(INSTRUCTIONS.contains("【第 2 个网页】"));
+    }
+
+    #[test]
+    fn hints_cover_second_page_when_not_auto_opened() {
+        // 第 1 步提示要预告还需打开第 2 个网页；第 2 步提示要明确“现在打开第 2 个网页（最后一个）”。
+        assert!(HINT_DISCOVERY.contains("第 1/2 步"));
+        assert!(HINT_DISCOVERY.contains("第 2 个网页"));
+        assert!(!HINT_DISCOVERY.contains("已完成"));
+        assert!(HINT_CODE.contains("第 2/2 步"));
+        assert!(HINT_CODE.contains("最后一个"));
+        assert!(HINT_CODE.contains("第 2 个网页"));
+        // 第 2 步必须要求手动点链接，不得只等按钮；不承诺一定自动弹出。
+        assert!(HINT_CODE.contains("手动点击该链接"));
+        assert!(HINT_CODE.contains("不要"));
+        assert!(HINT_CODE.contains("5 分钟"));
+        // 按钮/链接指代与现有 UI 卡片标题一致。
+        assert!(HINT_CODE.contains("第 2 步（最后一步）：AWS 授权"));
+        assert_eq!(INSTRUCTIONS, methods()["methods"][0]["instructions"]);
+    }
+
+    #[test]
+    fn key_page_phrases_use_bracket_emphasis_not_markup() {
+        // 宿主只做纯文本 + HTML 转义渲染，不解析 Markdown/HTML；文案里不得出现字面 ** 或标签，
+        // 关键短语统一用【】强调，避免在 UI 上原样显示星号。
+        let method = &methods()["methods"][0];
+        let all = [
+            INSTRUCTIONS,
+            HINT_DISCOVERY,
+            HINT_CODE,
+            method["instructions"].as_str().unwrap_or(""),
+        ];
+        for text in all {
+            assert!(!text.contains("**"), "unexpected Markdown bold: {text}");
+            assert!(!text.contains("<b>"), "unexpected HTML tag: {text}");
+            assert!(!text.contains("<strong>"), "unexpected HTML tag: {text}");
+        }
+        assert!(HINT_DISCOVERY.contains("【第 2 个网页】"));
+        assert!(HINT_CODE.contains("【第 2 个网页】"));
+        assert_eq!(HINT_DISCOVERY, pending_hint(HINT_DISCOVERY)["hint"]);
     }
 
     #[test]
