@@ -3,7 +3,7 @@
   "name": "Amazon Quick",
   "description": "接入你自己的 Amazon Quick 账号：浏览器 OAuth 登录、OIDC 自动续期、fast / balanced / smart / advanced 四档模型、OpenAI 风格流式对话、function 工具桥接与额度查询。",
   "homepage": "https://github.com/qoqxkaqoq/agent2api-aws-quick",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "protocol": 1,
   "license": "AGPL-3.0-only",
   "provider_category": "agent",
