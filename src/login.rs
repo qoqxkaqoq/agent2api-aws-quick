@@ -620,6 +620,29 @@ mod tests {
     }
 
     #[test]
+    fn custom_loopback_profiles_disable_redirect_in_query_host_default_true() {
+        // 宿主 CustomLoopbackProfile 的 redirect_in_query 默认 true，会拿 redirect_uri 参数与
+        // lease.uri（带尾斜杠的 http://127.0.0.1:<port>/）逐字节比对；而 AWS OIDC 公共客户端
+        // 只接受无尾斜杠的 redirect_uri，所以所有自定义档都必须显式关闭 redirect_in_query。
+        let wasm: Value = serde_json::from_str(include_str!("../wasm.json")).unwrap();
+        let profiles = wasm["managed_login"]["custom_loopback_profiles"]
+            .as_array()
+            .unwrap();
+        assert_eq!(profiles.len(), 5);
+        for prof in profiles {
+            assert_eq!(prof["redirect_in_query"], false, "{}", prof["id"]);
+            assert!(prof.get("redirect_param").is_none());
+            assert_eq!(prof["require_state"], true);
+        }
+        for prof in &profiles[1..] {
+            assert_eq!(prof["state_param"], "state");
+            assert_eq!(prof["code_param"], "code");
+        }
+        assert_eq!(profiles[0]["state_param"], "nonce");
+        assert_eq!(profiles[0]["code_param"], "issuerUrl");
+    }
+
+    #[test]
     fn callback_must_match_lease_exactly() {
         let lease = lease("/callback");
         let ok = parse_callback(
