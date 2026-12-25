@@ -56,15 +56,17 @@ jobs:
       - name: Package
         run: |
           node scripts/pack.mjs aws-quick
-          node scripts/verify.mjs dist/agent2api-wasm-aws-quick-0.1.0-wasm32-unknown-unknown.zip
+          VERSION="$(node -p "JSON.parse(require('fs').readFileSync('pack.json', 'utf8')).version")"
+          node scripts/verify.mjs "dist/agent2api-wasm-aws-quick-${VERSION}-wasm32-unknown-unknown.zip"
           ls -la dist
 
       - name: Reproducible rebuild check
         run: |
           mkdir -p /tmp/rebuild
           node scripts/pack.mjs aws-quick --skip-build --out /tmp/rebuild
-          cmp dist/agent2api-wasm-aws-quick-0.1.0-wasm32-unknown-unknown.zip \
-              /tmp/rebuild/agent2api-wasm-aws-quick-0.1.0-wasm32-unknown-unknown.zip
+          VERSION="$(node -p "JSON.parse(require('fs').readFileSync('pack.json', 'utf8')).version")"
+          ZIP_NAME="agent2api-wasm-aws-quick-${VERSION}-wasm32-unknown-unknown.zip"
+          cmp "dist/${ZIP_NAME}" "/tmp/rebuild/${ZIP_NAME}"
 
       - name: Upload plugin package
         uses: actions/upload-artifact@v4
